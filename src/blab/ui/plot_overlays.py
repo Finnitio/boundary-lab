@@ -24,6 +24,8 @@ from matplotlib.lines import Line2D
 OVERLAY_ALPHA = 0.5
 #: Color of an Overlay curve that has no same-named curve in Main.
 OVERLAY_UNMATCHED_COLOR = "#8c8c8c"
+#: Marker readout value of an Overlay curve at a frequency outside its own range.
+OVERLAY_NO_DATA_TEXT = "–"
 #: Matplotlib line styles for the Overlay line types, in Overlay order.
 OVERLAY_LINESTYLES: dict[str, Any] = {
     "dashed": "--",
@@ -76,6 +78,8 @@ class OverlayCurve:
     line: Line2D
     phase: bool = False
     in_legend: bool = True
+    #: The curve's name without the entry (``label`` adds " (<entry>)" when Main has no such curve).
+    series_label: str = ""
 
     @property
     def visible(self) -> bool:
@@ -206,6 +210,7 @@ class OverlayDrawingMixin:
                         line=line,
                         phase=series.phase,
                         in_legend=series.in_legend,
+                        series_label=series.label,
                     )
                 )
         self._overlay_curves = tuple(curves)
@@ -263,6 +268,7 @@ def _remove_artist(artist: Any) -> None:
 __all__ = [
     "OVERLAY_ALPHA",
     "OVERLAY_LINESTYLES",
+    "OVERLAY_NO_DATA_TEXT",
     "OVERLAY_UNMATCHED_COLOR",
     "OverlayCurve",
     "OverlayDrawingMixin",

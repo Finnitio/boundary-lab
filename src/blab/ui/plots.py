@@ -44,13 +44,14 @@ from blab.plotting import VisualizerConfig
 from blab.spinorama import SpinoramaCurves, SpinoramaSeriesId, compute_spinorama_from_planes, spinorama_curve_colors
 from blab.ui.iec_scale_canvas import IecScaleCanvasMixin
 from blab.ui.marker_readout import (
+    PHASE_PERIOD_DEG,
     MarkerReadoutBox,
     MarkerReadoutCurve,
     MarkerReadoutRow,
     interpolate_log_frequency,
     phase_readout_curves,
 )
-from blab.ui.plot_overlays import OverlayCurve, OverlayDrawingMixin, OverlaySeries
+from blab.ui.plot_overlays import OVERLAY_NO_DATA_TEXT, OverlayCurve, OverlayDrawingMixin, OverlaySeries
 from blab.ui.plot_scale import SpinoramaLegendPlacement, spinorama_iec_layout
 from blab.ui.series_visibility import SeriesVisibilityMixin
 from blab.ui.theme import application_palette_is_dark
@@ -1553,12 +1554,33 @@ class RawCoordinatePlotCanvas(OverlayDrawingMixin, InteractivePlotCanvas):
             value = interpolate_log_frequency(line.get_xdata(), line.get_ydata(), freq_hz, period=curve.period)
             if value is None:
                 continue
-            text = self._format_crosshair_y(value) if line.axes is self.axes else self._format_secondary_marker_y(value)
+            text = self._format_marker_value(line, value)
             rows.append(MarkerReadoutRow(curve.label, line.get_color(), text, line.get_linestyle()))
+        rows.extend(self._overlay_marker_rows(freq_hz))
         rows.append(MarkerReadoutRow("Frequency", "none", format_plot_frequency(freq_hz), "None"))
         display_x = self.axes.transData.transform((self.frequency_to_axis_x(freq_hz), 0.0))
         axes_x = self.axes.transAxes.inverted().transform(display_x)[0]
         return self._marker_readout_box.update(self.axes, rows, marker_axes_x=float(axes_x))
+
+    def _format_marker_value(self, line, value: float) -> str:
+        return self._format_crosshair_y(value) if line.axes is self.axes else self._format_secondary_marker_y(value)
+
+    def _overlay_marker_rows(self, freq_hz: float) -> list[MarkerReadoutRow]:
+        """Visible Overlay curves as "<curve> (<entry>)", with "–" outside the Overlay's own range."""
+        rows = []
+        for curve in self.overlay_curves():
+            line = curve.line
+            if not line.get_visible() or line.axes is None or not line.axes.get_visible():
+                continue
+            text = OVERLAY_NO_DATA_TEXT
+            if curve.value_at(freq_hz) is not None:
+                period = PHASE_PERIOD_DEG if curve.phase else None
+                value = interpolate_log_frequency(curve.freq_hz, curve.values, freq_hz, period=period)
+                if value is not None:
+                    text = self._format_marker_value(line, value)
+            name = f"{curve.series_label} phase" if curve.phase else curve.series_label
+            rows.append(MarkerReadoutRow(f"{name} ({curve.entry})", line.get_color(), text, line.get_linestyle()))
+        return rows
 
     def _interactive_axes(self) -> tuple[object, ...]:
         if self.secondary_axes is None:

@@ -13,6 +13,7 @@ from blab.spinorama import SpinoramaCurves
 from blab.ui.electrical_impedance_plot import ElectricalImpedanceCanvas
 from blab.ui.marker_readout import interpolate_log_frequency
 from blab.ui.plot_marker import PlotMarker, PlotMarkerOverlay
+from blab.ui.plot_overlays import PlotOverlay
 from blab.ui.plots import IsobarCanvas, OnAxisResponseCanvas, SpinoramaCanvas, format_plot_frequency
 
 _APP = QApplication.instance() or QApplication([])
@@ -346,3 +347,76 @@ def test_readout_sits_beside_the_marker_when_x_data_is_not_in_hz() -> None:
     anchor_axes_x = canvas.axes.transAxes.inverted().transform((anchor.x0, anchor.y0))[0]
     assert anchor_axes_x == pytest.approx(0.25)
     canvas.deleteLater()
+
+
+# Story 27: Overlay curves in the readout --------------------------------------------------------
+
+
+def _on_axis_with_overlay() -> OnAxisResponseCanvas:
+    # The Overlay covers 1-10 kHz only: Sum 60 -> 70 dB, Woofer 50 dB, plus a Tweeter Main does not have.
+    canvas = _on_axis_canvas()
+    freqs = np.asarray([1000.0, 10000.0])
+    canvas.set_overlays(
+        (
+            PlotOverlay(
+                "Variant",
+                "dashed",
+                (
+                    freqs,
+                    np.asarray([-10.0, 0.0, 10.0]),
+                    np.asarray([[60.0] * 3, [70.0] * 3]),
+                    np.asarray(["Woofer", "Tweeter"]),
+                    np.asarray([[50.0, 50.0], [40.0, 40.0]]),
+                    None,
+                    None,
+                ),
+            ),
+        )
+    )
+    return canvas
+
+
+def test_readout_lists_visible_overlay_curves_after_mains_with_their_line_type(marked) -> None:
+    canvas = marked(_on_axis_with_overlay)
+    marked.marker.action.setChecked(True)
+
+    _hover(canvas, 3000.0)
+
+    frequency = marked.marker.frequency_hz
+    legend = _readout_legend(canvas)
+    assert [text.get_text().split(": ")[0] for text in legend.get_texts()] == [
+        "Sum",
+        "Woofer",
+        "Sum (Variant)",
+        "Woofer (Variant)",
+        "Tweeter (Variant)",
+        "Frequency",
+    ]
+    rows = _readout(canvas)
+    assert rows["Sum (Variant)"] == (f"{60.0 + 10.0 * math.log10(frequency / 1000.0):.1f} dB", "#000000")
+    assert rows["Woofer (Variant)"] == ("50.0 dB", rows["Woofer"][1])
+    assert rows["Tweeter (Variant)"][0] == "40.0 dB"
+    assert legend.legend_handles[2].get_linestyle() == "--"
+
+
+def test_readout_shows_a_dash_where_an_overlay_has_no_data(marked) -> None:
+    canvas = marked(_on_axis_with_overlay)
+    marked.marker.action.setChecked(True)
+
+    _hover(canvas, 300.0)
+
+    rows = _readout(canvas)
+    assert rows["Sum (Variant)"][0] == "–"
+    assert rows["Woofer (Variant)"][0] == "–"
+    assert rows["Sum"][0] == _sum_spl(marked.marker.frequency_hz)
+
+
+def test_hidden_series_leave_the_readout_for_main_and_overlays(marked) -> None:
+    canvas = marked(_on_axis_with_overlay)
+    marked.marker.action.setChecked(True)
+    _hover(canvas, 3000.0)
+
+    canvas.set_series_visible("Woofer", False)
+    canvas.draw()
+
+    assert set(_readout(canvas)) == {"Sum", "Sum (Variant)", "Tweeter (Variant)", "Frequency"}
