@@ -260,3 +260,94 @@ def test_max_spl_config_is_disabled_while_a_measurement_is_main(main_window, mon
 
     _tick(main_window, main_window.snapshots.snapshots.latest, MAIN_COLUMN)
     assert action.isEnabled() and action.toolTip() == solve_tooltip
+
+
+# Measurements with the shared series visibility (story 26) and the Marker readout (story 27) -----------
+
+
+def _marker_rows(canvas) -> dict[str, str]:
+    """The Marker readout's rows as {curve: value text} (``{}`` without a readout)."""
+    canvas.draw()
+    boxes = [artist for artist in canvas.axes.get_children() if artist.get_gid() == "plot_marker_readout"]
+    if not boxes or not boxes[0].get_visible():
+        return {}
+    return dict(text.get_text().split(": ", 1) for text in boxes[0].get_texts())
+
+
+def _overlay_visibility(canvas, entry: str) -> dict[str, bool]:
+    return {
+        curve.series_label: curve.visible
+        for curve in canvas.overlay_curves()
+        if curve.entry == entry and not curve.phase
+    }
+
+
+def test_hiding_a_series_hides_it_for_a_measurement_overlay_too(main_window, monkeypatch, tmp_path):
+    _show_plots(main_window, monkeypatch, CURVE_PLOTS)
+    fake_solve(main_window)
+    measurement = _measurement(main_window, tmp_path)
+    _tick(main_window, measurement, OVERLAY_COLUMN)
+    on_axis = _canvas(main_window, "on_axis_frequency_response")
+    spinorama = _canvas(main_window, "spinorama")
+    assert all(_overlay_visibility(on_axis, "Garage").values())
+
+    on_axis.set_series_visible("main", False)
+    spinorama.set_series_visible("PIR", False)
+
+    shown = _overlay_visibility(on_axis, "Garage")
+    assert not shown["main"] and shown["Sum"]
+    spin_shown = _overlay_visibility(spinorama, "Garage")
+    assert not spin_shown["PIR"] and spin_shown["Sound Power"]
+
+    on_axis.set_series_visible("main", True)
+    assert all(_overlay_visibility(on_axis, "Garage").values())
+
+
+def test_the_marker_readout_lists_a_measurement_overlay_and_a_dash_outside_its_range(
+    main_window, monkeypatch, tmp_path
+):
+    _show_plots(main_window, monkeypatch, CURVE_PLOTS)
+    fake_solve(main_window)
+    measurement = _measurement(main_window, tmp_path)
+    _tick(main_window, measurement, OVERLAY_COLUMN)
+    on_axis = _canvas(main_window, "on_axis_frequency_response")
+    on_axis.resize(900, 600)
+    marker = main_window.plot_marker
+    marker.set_enabled(True)
+
+    marker.hover(200.0)
+    rows = _marker_rows(on_axis)
+    assert list(rows)[-1] == "Frequency"
+    assert rows["Sum (Garage)"] != "–" and rows["main (Garage)"] != "–"
+
+    # The measured data starts at 200 Hz; below it the Measurement has no value.
+    marker.hover(120.0)
+    rows = _marker_rows(on_axis)
+    assert rows["Sum (Garage)"] == "–"
+    assert rows["Sum"] != "–"
+
+    on_axis.set_series_visible("main", False)
+    assert "main (Garage)" not in _marker_rows(on_axis)
+
+
+def test_the_empty_message_of_a_measurement_main_stays_under_solve_overlays(main_window, monkeypatch, tmp_path):
+    _show_plots(main_window, monkeypatch, ("acoustic_impedance",))
+    fake_solve(main_window)
+    measurement = _measurement(main_window, tmp_path)
+    _tick(main_window, measurement, MAIN_COLUMN)
+    latest = main_window.snapshots.snapshots.latest
+    _tick(main_window, latest, OVERLAY_COLUMN)
+    canvas = _canvas(main_window, "acoustic_impedance")
+    message = "Measurement 'Garage' has no acoustic impedance data"
+
+    assert canvas.empty_message == message
+    assert [overlay.name for overlay in canvas.overlays] == [latest.name]
+    label = next(iter(_overlay_visibility(canvas, latest.name)))
+    canvas.set_series_visible(label, False)
+    main_window.plot_marker.set_enabled(True)
+    main_window.plot_marker.hover(150.0)
+    canvas.draw()
+
+    assert canvas.empty_message == message
+    assert [text.get_text() for text in canvas.axes.texts].count(message) == 1
+    assert canvas.overlay_curves()
