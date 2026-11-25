@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from matplotlib.backend_bases import MouseButton, MouseEvent
 from matplotlib.colors import to_hex
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
@@ -317,3 +319,89 @@ def test_hold_keeps_main_updates_for_release_and_does_nothing_without_overlays()
     sum_line = next(line for line in _main_lines(canvas) if line.get_label() == "Sum")
     assert np.allclose(sum_line.get_ydata(), 90.0)
     assert [curve.entry for curve in canvas.overlay_curves()] == ["Old", "Old"]
+
+
+# Story 26: one visibility per series, shared by Main and every Overlay -------------------------
+
+#: Legend entry of the "HF" series on each curve plot (Spinorama: PIR).
+LEGEND_ENTRY = {plot_id: "HF" for plot_id in CURVE_CANVASES} | {"impedance": "HF Z real", "spinorama": "PIR"}
+
+
+def _shown_canvas(plot_id: str):
+    factory, state = CURVE_CANVASES[plot_id]
+    canvas = factory()
+    canvas.resize(900, 600)
+    _draw_main(canvas, state(("LF", "HF"), 80.0))
+    canvas.set_overlays(
+        (PlotOverlay("A", "dashed", state(("HF",), 70.0)), PlotOverlay("B", "dotted", state(("LF", "HF"), 60.0)))
+    )
+    return canvas
+
+
+def _click_legend_text(canvas, text: str) -> None:
+    canvas.draw()
+    target = next(item for item in canvas.axes.get_legend().get_texts() if item.get_text() == text)
+    box = target.get_window_extent()
+    x, y = (box.x0 + box.x1) / 2.0, (box.y0 + box.y1) / 2.0
+    MouseEvent("button_press_event", canvas, x, y, MouseButton.LEFT)._process()
+    MouseEvent("button_release_event", canvas, x, y, MouseButton.LEFT)._process()
+
+
+def _overlay_curves_of(canvas, label: str) -> list:
+    return [curve for curve in canvas.overlay_curves() if curve.label == label and not curve.phase]
+
+
+@pytest.mark.parametrize("plot_id", sorted(CURVE_CANVASES))
+def test_a_legend_click_hides_a_series_for_main_and_every_overlay(plot_id) -> None:
+    canvas = _shown_canvas(plot_id)
+    entry = LEGEND_ENTRY[plot_id]
+    main_line = next(line for line in _main_lines(canvas) if line.get_label() == entry)
+    overlays = _overlay_curves_of(canvas, entry)
+    assert {curve.entry for curve in overlays} == {"A", "B"}
+
+    _click_legend_text(canvas, entry)
+
+    assert not main_line.get_visible()
+    assert not any(curve.visible for curve in _overlay_curves_of(canvas, entry))
+    assert any(curve.visible for curve in canvas.overlay_curves() if curve.label != entry and not curve.phase)
+
+    _click_legend_text(canvas, entry)
+
+    assert main_line.get_visible()
+    assert all(curve.visible for curve in _overlay_curves_of(canvas, entry))
+
+
+@pytest.mark.parametrize("plot_id", sorted(set(CURVE_CANVASES) - {"spinorama"}))
+def test_overlay_sample_lines_are_listed_after_main_and_do_not_toggle_anything(plot_id) -> None:
+    canvas = _shown_canvas(plot_id)
+    entry = LEGEND_ENTRY[plot_id]
+    texts = _legend_texts(canvas.axes)
+    assert texts.index("A") > texts.index(entry) and texts.index("B") == texts.index("A") + 1
+    visible_before = [curve.visible for curve in canvas.overlay_curves()]
+
+    _click_legend_text(canvas, "A")
+    _click_legend_text(canvas, "B")
+
+    assert [curve.visible for curve in canvas.overlay_curves()] == visible_before
+    _click_legend_text(canvas, entry)
+    assert not any(curve.visible for curve in _overlay_curves_of(canvas, entry))
+
+
+def test_hiding_spinorama_pir_hides_every_pir_and_the_sound_power_di_follows_its_identity() -> None:
+    canvas = SpinoramaCanvas()
+    canvas.resize(900, 600)
+    canvas.update_curves(_spinorama_state((), 80.0))
+    spherical = replace(_spinorama_state((), 70.0), sound_power_di_label="Spherical DI")
+    canvas.set_overlays((PlotOverlay("A", "dashed", spherical), PlotOverlay("B", "dotted", _spinorama_state((), 60.0))))
+
+    canvas.set_series_visible("PIR", False)
+    canvas.set_series_visible("SPDI", False)
+
+    pir = _overlay_curves_of(canvas, "PIR")
+    sound_power_di = [curve for curve in canvas.overlay_curves() if curve.label in {"SPDI", "Spherical DI"}]
+    assert len(pir) == 2 and len(sound_power_di) == 2
+    assert not any(curve.visible for curve in (*pir, *sound_power_di))
+    assert all(curve.visible for curve in _overlay_curves_of(canvas, "Sound Power"))
+
+    canvas.set_series_visible("PIR", True)
+    assert all(curve.visible for curve in _overlay_curves_of(canvas, "PIR"))
