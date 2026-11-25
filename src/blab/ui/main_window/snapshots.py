@@ -24,6 +24,7 @@ from blab.snapshots import (
     SnapshotStore,
     StoredInputs,
 )
+from blab.snapshots.measurement import with_flat_target_enabled
 
 
 class SnapshotsController(QObject):
@@ -33,6 +34,8 @@ class SnapshotsController(QObject):
     changed = Signal()
     #: Emitted when the plots should be redrawn from Main (Main switched, or a solve left no new Latest).
     main_changed = Signal()
+    #: Emitted when ``reset`` replaces the whole list (new or opened project), before ``changed``.
+    list_replaced = Signal()
 
     def __init__(
         self,
@@ -109,6 +112,19 @@ class SnapshotsController(QObject):
             raise ValueError("There is no Latest to copy.")
         return self._edit(lambda: self._snapshots.add_snapshot(latest.content.copy()))
 
+    def add_measurement(self, content: SnapshotContent) -> SnapshotEntry:
+        """Add a Measurement below Latest; Main and the Overlays stay, so the plots are not redrawn."""
+        return self._edit(lambda: self._snapshots.add_measurement(content))
+
+    def replace_measurement(self, entry_id: str, content: SnapshotContent) -> None:
+        """Edit…: swap a Measurement's content; name, Main, Overlay and group stay, and Main is redrawn."""
+        entry = self._snapshots.entry(entry_id)
+        if not entry.is_measurement or content.measurement is None:
+            raise SnapshotRuleError("Only a Measurement's content can be replaced by a Measurement.")
+        self._edit(lambda: self._snapshots.replace_content(entry_id, content))
+        if self.displayed_entry is entry:
+            self.main_changed.emit()
+
     def rename(self, entry_id: str, name: str) -> None:
         name = name.strip()
         if not name or name == self._snapshots.entry(entry_id).name:
@@ -137,6 +153,13 @@ class SnapshotsController(QObject):
         if tuple(content.channel_configs) == tuple(channels):
             return
         self._edit(lambda: self._snapshots.replace_content(entry_id, content.with_channel_configs(tuple(channels))))
+
+    def set_measurement_flat_target(self, entry_id: str, enabled: bool) -> None:
+        """Switch a Measurement's own flat-target normalization (the channel editor on a Measurement Main)."""
+        content = self._snapshots.entry(entry_id).content
+        if content.measurement is None or content.measurement.flat_target.enabled == bool(enabled):
+            return
+        self._edit(lambda: self._snapshots.replace_content(entry_id, with_flat_target_enabled(content, enabled)))
 
     # -- groups and order --------------------------------------------------------
 
@@ -208,4 +231,5 @@ class SnapshotsController(QObject):
         self._snapshots = SnapshotList() if snapshots is None else snapshots
         self._pending = None
         self.revision += 1
+        self.list_replaced.emit()
         self.changed.emit()

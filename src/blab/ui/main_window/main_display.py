@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Slot
 
 from blab.config import ChannelConfig
+from blab.measurements.plots import missing_data_message
 from blab.snapshots.results import copy_results
 from blab.ui.observation_plane_results import ObservationFieldResults, observation_field_results_from_solved_system
 
@@ -52,10 +53,24 @@ class MainDisplayMixin:
             return dict(inputs.payload["component_channel_by_id"])
         return self.project.component_channel_by_id
 
-    def observation_plane_message(self) -> str | None:
-        """Why the observation planes stay empty: Main is a Compact snapshot without field data."""
+    def displayed_measurement(self):
+        """The Measurement the views show as Main, or None (a solve's results, or a solve runs)."""
         entry = self.snapshots.displayed_entry
-        if entry is None or not entry.content.compact:
+        return entry if entry is not None and entry.is_measurement else None
+
+    def missing_main_data_message(self, plot_id: str) -> str | None:
+        """Why a plot shows no Main data: Main is a Measurement, which has none for that plot."""
+        measurement = self.displayed_measurement()
+        return None if measurement is None else missing_data_message(measurement.name, plot_id)
+
+    def observation_plane_message(self) -> str | None:
+        """Why the observation planes stay empty: Main is a Compact snapshot or a Measurement, without field data."""
+        entry = self.snapshots.displayed_entry
+        if entry is None:
+            return None
+        if entry.is_measurement:
+            return f"Main '{entry.name}' is a Measurement without field data; observation planes need a Full snapshot."
+        if not entry.content.compact:
             return None
         return f"Main '{entry.name}' is a Compact snapshot without field data; observation planes need a Full snapshot."
 
