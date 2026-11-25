@@ -221,11 +221,19 @@ class ViewBuilderMixin:
         return dock
 
     def _place_snapshots_dock(self) -> None:
-        """Default place of the Snapshots panel: below the Generator, which layouts saved before it lack."""
+        """Default place of the Snapshots panel, which layouts saved before it lack.
+
+        Below the Mesh Preview, whose view takes any height: the Generator's forms need all of theirs.
+        """
         self.snapshots_dock.setFloating(False)
         self.workspace.addDockWidget(Qt.LeftDockWidgetArea, self.snapshots_dock)
-        self.workspace.splitDockWidget(self.editor_dock, self.snapshots_dock, Qt.Vertical)
+        self.workspace.splitDockWidget(self.preview_dock, self.snapshots_dock, Qt.Vertical)
         self.snapshots_dock.show()
+        # A quarter of the column for the list, the rest for the 3D view (Qt scales these to the column).
+        list_height = self.snapshots_dock.sizeHint().height()
+        self.workspace.resizeDocks(
+            [self.preview_dock, self.snapshots_dock], [3 * list_height, list_height], Qt.Vertical
+        )
 
     def _build_layout(self) -> None:
         self.editor_panel = QWidget()
@@ -274,7 +282,6 @@ class ViewBuilderMixin:
         self.workspace.addDockWidget(Qt.LeftDockWidgetArea, self.editor_dock)
         self.workspace.addDockWidget(Qt.LeftDockWidgetArea, self.preview_dock)
         self.workspace.splitDockWidget(self.editor_dock, self.preview_dock, Qt.Horizontal)
-        self._place_snapshots_dock()
         previous_plot_dock = None
         for entry in self.plot_entries:
             tool_actions = [self.plot_limit_actions[entry.plot_id]]
@@ -334,6 +341,7 @@ class ViewBuilderMixin:
             previous_plot_dock = dock
         if previous_plot_dock is not None:
             previous_plot_dock.raise_()
+        self._place_snapshots_dock()
         self.workspace.resizeDocks(
             [self.editor_dock, self.preview_dock, *self.plot_docks.values()],
             [420, 520, *([520] * len(self.plot_docks))],
