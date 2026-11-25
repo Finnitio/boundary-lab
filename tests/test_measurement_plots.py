@@ -351,3 +351,12 @@ def test_the_empty_message_of_a_measurement_main_stays_under_solve_overlays(main
     assert canvas.empty_message == message
     assert [text.get_text() for text in canvas.axes.texts].count(message) == 1
     assert canvas.overlay_curves()
+
+
+def test_every_plot_is_fed_by_a_measurement_or_names_what_it_lacks(main_window):
+    """A plot added later must either take Measurement data or get a MISSING_DATA message."""
+    from blab.measurements.plots import MISSING_DATA
+
+    plot_ids = {entry.plot_id for entry in main_window.plot_entries}
+    assert set(MISSING_DATA) <= plot_ids
+    assert plot_ids - set(MISSING_DATA) == set(CURVE_PLOTS + ISOBAR_PLOTS)
