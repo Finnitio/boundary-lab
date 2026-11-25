@@ -1,0 +1,82 @@
+"""Drive a MainWindow through a solve without a solver backend (shared by the Snapshots tests)."""
+
+from __future__ import annotations
+
+from time import monotonic
+from types import SimpleNamespace
+
+import numpy as np
+from PySide6.QtTest import QTest
+
+from blab.live import LiveSolveDataset
+from blab.physical_model import PhysicalSolveKind
+from blab.solve_results import SolvedSystemBuilder, SolveProvenance
+from blab.solve_results.live_projection import LiveResultProjector
+from blab.solve_results.model import HORIZONTAL_POLAR_PRESSURE_ID, VERTICAL_POLAR_PRESSURE_ID
+from blab.system_contract import QuantityResult, SystemFrequencyResult
+from blab.ui.application_state import OperationPhase, SolveCompletion
+
+FREQUENCIES_HZ = (100.0, 200.0)
+
+
+def fake_solve(
+    window,
+    *,
+    scale: float = 1.0,
+    phase: OperationPhase = OperationPhase.COMPLETED,
+    solved=None,
+    off_axis: complex = 0.5 - 0.5j,
+):
+    """Start a solve, stream one canonical result per frequency (pressure times ``scale``) and finish it.
+
+    ``off_axis`` is the pressure at 90 degrees relative to 1 + 1j on axis; it shapes the Isobar plots.
+    """
+
+    workflow = window.solve_workflow
+    workflow._begin_run("Solving")
+    prepared = SimpleNamespace(
+        solve_kind=PhysicalSolveKind.EXTERIOR_BEM,
+        excitation_channel_names=np.asarray(["main"]),
+        excitation_component_names=np.asarray(["A"]),
+        polar_angle_deg=np.asarray([0.0, 90.0]),
+    )
+    session = window.solve_session
+    session.result_builder = SolvedSystemBuilder(
+        frequencies_hz=FREQUENCIES_HZ,
+        excitation_ids=("port:a",),
+        provenance=SolveProvenance("beat_cpu", "exterior_bem"),
+    )
+    session.live_dataset = LiveSolveDataset(prepared.polar_angle_deg)
+    session.live_projector = LiveResultProjector(prepared)
+    frequencies = FREQUENCIES_HZ if solved is None else FREQUENCIES_HZ[:solved]
+    for freq_hz in frequencies:
+        pressure = np.asarray([[1 + 1j, off_axis]], dtype=np.complex64) * scale
+        session.add_result(
+            SystemFrequencyResult(
+                freq_hz=freq_hz,
+                excitation_port_ids=("port:a",),
+                quantities=tuple(
+                    QuantityResult(quantity_id, "exterior_pressure", "Pa", pressure, axes=("excitation", "observation"))
+                    for quantity_id in (HORIZONTAL_POLAR_PRESSURE_ID, VERTICAL_POLAR_PRESSURE_ID)
+                ),
+            )
+        )
+    workflow._on_solve_finished(SolveCompletion(phase, len(frequencies), len(FREQUENCIES_HZ), elapsed_s=1.0))
+
+
+def drop_previous_snapshot(window) -> None:
+    """Delete the Previous snapshot a second solve leaves, for tests about other list behaviour."""
+
+    for entry in window.snapshots.snapshots.entries_in_list_order():
+        if entry.previous:
+            window.snapshots.delete(entry.id)
+
+
+def open_project(window, path, *, timeout_s: float = 5.0) -> None:
+    """Open a project the way the File menu does and wait until its background read has been applied."""
+
+    window.project_workflow.open_recent_project(path)
+    deadline = monotonic() + timeout_s
+    while window.preparations.active and monotonic() < deadline:
+        QTest.qWait(10)
+    assert not window.preparations.active

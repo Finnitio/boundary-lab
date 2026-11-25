@@ -9,6 +9,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu
 
 from blab.ui.iec_scale_canvas import IecScaleCanvasMixin
+from blab.ui.plot_overlays import OverlaySeries
 from blab.ui.plots import (
     GRID_LINE_ALPHA,
     MINOR_GRID_LINE_ALPHA,
@@ -66,7 +67,7 @@ class MaxSplCanvas(IecScaleCanvasMixin, RawCoordinatePlotCanvas):
         self._series_labels = ()
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
 
     def _draw_empty(self) -> None:
@@ -74,6 +75,9 @@ class MaxSplCanvas(IecScaleCanvasMixin, RawCoordinatePlotCanvas):
         clear_plot_axes(self.axes)
         self._reset_plot_data()
         self._configure_axes()
+        self._redraw_overlays()
+        self._apply_series_visibility()
+        self._update_visible_series_limits()
         self._apply_manual_axis_limits()
         self._redraw_crosshair()
         self.draw_idle()
@@ -93,14 +97,6 @@ class MaxSplCanvas(IecScaleCanvasMixin, RawCoordinatePlotCanvas):
         if values.shape != (names.size, frequencies.size):
             raise ValueError("Maximum SPL values must have shape (channel, frequency).")
         return frequencies, names, values
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        channel_names: np.ndarray,
-        spl_db: np.ndarray,
-    ) -> None:
-        self._set_comparison_plot_state(self._normalized_plot_state(freqs_hz, channel_names, spl_db))
 
     def _current_plot_state(self) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
         if self._plot_state is None:
@@ -133,6 +129,7 @@ class MaxSplCanvas(IecScaleCanvasMixin, RawCoordinatePlotCanvas):
             self._sync_trace_filter_actions(labels)
         for index, label in enumerate(labels):
             self._lines[label].set_data(freqs_hz, spl_db[index])
+        self._redraw_overlays()
         self._apply_series_visibility()
         self._update_visible_series_limits()
         self._apply_manual_axis_limits()
@@ -141,8 +138,23 @@ class MaxSplCanvas(IecScaleCanvasMixin, RawCoordinatePlotCanvas):
             self._redraw_crosshair()
         self.draw_idle()
 
+    def _overlay_series(self, state) -> list[OverlaySeries]:
+        freqs_hz, names, values = state
+        curves = []
+        for index, value in enumerate(names.tolist()):
+            label = str(value)
+            width = 1.5
+            curves.append(
+                OverlaySeries(label, label, freqs_hz, values[index], self.axes, width, self._lines.get(label))
+            )
+        return curves
+
+    def _apply_series_visibility(self) -> None:
+        self._apply_overlay_visibility()
+        super()._apply_series_visibility()
+
     def _update_visible_series_limits(self) -> None:
-        finite_rows = []
+        finite_rows = self._visible_overlay_values(self.axes)
         for line in self._lines.values():
             if not line.get_visible():
                 continue

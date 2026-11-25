@@ -62,7 +62,7 @@ def _assert_conventional(canvas: SpinoramaCanvas, *, spherical: bool, on_axis: s
     expected_spl = {name: (color, "-") for name, color in CONVENTIONAL_SPL.items()}
     expected_spl["On Axis"] = (on_axis, "-")
     assert _styles(canvas.axes, expected_spl) == expected_spl
-    expected_di = {"ERDI": (BLUE, "--"), _di_label(spherical): (RED, "--")}
+    expected_di = {"ERDI": (BLUE, "-"), _di_label(spherical): (RED, "-")}
     assert _styles(canvas.di_axes, expected_di) == expected_di
 
 

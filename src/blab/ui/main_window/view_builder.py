@@ -146,6 +146,7 @@ class ViewBuilderMixin:
         for dock_id, title in (
             ("editor", "Generator"),
             ("preview", "Mesh Preview Panel"),
+            ("snapshots", "Snapshots"),
         ):
             action = QAction(title, self)
             action.setCheckable(True)
@@ -219,6 +220,13 @@ class ViewBuilderMixin:
         dock.setTitleBarWidget(DockTitleBar(title, dock, tool_actions=tool_actions))
         return dock
 
+    def _place_snapshots_dock(self) -> None:
+        """Default place of the Snapshots panel: below the Generator, which layouts saved before it lack."""
+        self.snapshots_dock.setFloating(False)
+        self.workspace.addDockWidget(Qt.LeftDockWidgetArea, self.snapshots_dock)
+        self.workspace.splitDockWidget(self.editor_dock, self.snapshots_dock, Qt.Vertical)
+        self.snapshots_dock.show()
+
     def _build_layout(self) -> None:
         self.editor_panel = QWidget()
         editor_layout = QVBoxLayout(self.editor_panel)
@@ -262,9 +270,11 @@ class ViewBuilderMixin:
             "Mesh Preview",
             self.preview,
         )
+        self.snapshots_dock = self._make_panel_dock("snapshots_dock", "Snapshots", self.snapshots_panel)
         self.workspace.addDockWidget(Qt.LeftDockWidgetArea, self.editor_dock)
         self.workspace.addDockWidget(Qt.LeftDockWidgetArea, self.preview_dock)
         self.workspace.splitDockWidget(self.editor_dock, self.preview_dock, Qt.Horizontal)
+        self._place_snapshots_dock()
         previous_plot_dock = None
         for entry in self.plot_entries:
             tool_actions = [self.plot_limit_actions[entry.plot_id]]
@@ -308,6 +318,14 @@ class ViewBuilderMixin:
                 tool_actions=tuple(tool_actions),
             )
             self.plot_docks[entry.plot_id] = dock
+            # "<plot> – <entry>" while a plot shows an entry other than Main (Isobar dropdown, right-click hold).
+            entry.widget.displayed_title_changed.connect(dock.titleBarWidget().set_title)
+            if entry.plot_id in {"horizontal_isobar", "vertical_isobar"}:
+                # The Isobar plot shows the entry chosen in its dropdown or by the wheel over its panel.
+                for panel in (dock, dock.widget(), dock.titleBarWidget()):
+                    entry.widget.install_entry_wheel(panel)
+                entry.widget.entry_selected.connect(lambda plot_id=entry.plot_id: self.redraw_isobar(plot_id))
+                entry.widget.set_hold_source(lambda plot_id=entry.plot_id: self._isobar_hold_target(plot_id))
             self.workspace.addDockWidget(Qt.RightDockWidgetArea, dock)
             if previous_plot_dock is None:
                 self.workspace.splitDockWidget(self.preview_dock, dock, Qt.Horizontal)
@@ -321,10 +339,7 @@ class ViewBuilderMixin:
             [420, 520, *([520] * len(self.plot_docks))],
             Qt.Horizontal,
         )
-        for dock_id, dock in (
-            ("editor", self.editor_dock),
-            ("preview", self.preview_dock),
-        ):
+        for dock_id, dock in self._panel_docks().items():
             action = self.panel_view_actions.get(dock_id)
             if action is not None:
                 action.toggled.connect(lambda checked, dock_id=dock_id: self._set_panel_visible(dock_id, checked))

@@ -37,6 +37,7 @@ class SeriesVisibilityMixin:
         self._series_actions: dict[str, QAction] = {}
         self._series_legend: Legend | None = None
         self._series_legend_entries: tuple[tuple[str, Line2D], ...] = ()
+        self._series_legend_extra_entries: tuple[tuple[object, str], ...] = ()
         self._series_legend_targets: dict[object, str] = {}
         self._series_legend_handles: list[tuple[object, Line2D]] = []
         self._last_series_legend_click = None
@@ -99,34 +100,58 @@ class SeriesVisibilityMixin:
         """Show every series line in the legend; hidden ones greyed, all clickable.
 
         ``entries`` pairs a series label with a line; several lines may share a
-        label. The legend is rebuilt only when the entries change, so the layout
-        stays put while series are toggled.
+        label. Entries from :meth:`_series_legend_extras` follow them and are not
+        clickable. The legend is rebuilt only when the entries change, so the
+        layout stays put while series are toggled.
         """
         entries = tuple(entries)
+        extras = tuple(self._series_legend_extras())
         effective_kwargs = self._series_legend_kwargs()
         effective_kwargs.update(legend_kwargs)
         legend = self.axes.get_legend()
-        if legend is None or legend is not self._series_legend or entries != self._series_legend_entries:
+        if (
+            legend is None
+            or legend is not self._series_legend
+            or entries != self._series_legend_entries
+            or extras != self._series_legend_extra_entries
+        ):
             if legend is not None:
                 legend.remove()
-            self._build_series_legend(entries, effective_kwargs)
+            self._build_series_legend(entries, extras, effective_kwargs)
         self._style_series_legend()
 
     def _series_legend_kwargs(self) -> dict:
         """Additional placement options supplied by canvas mixins."""
         return {}
 
-    def _build_series_legend(self, entries: Sequence[tuple[str, object]], legend_kwargs: dict) -> None:
+    def _series_legend_extras(self) -> Sequence[tuple[object, str]]:
+        """Further ``(handle, label)`` legend entries after the series, such as Overlay samples."""
+        return ()
+
+    def _build_series_legend(
+        self,
+        entries: Sequence[tuple[str, object]],
+        extras: Sequence[tuple[object, str]],
+        legend_kwargs: dict,
+    ) -> None:
         self._series_legend_entries = entries
+        self._series_legend_extra_entries = extras
         self._series_legend_targets = {}
         self._series_legend_handles = []
         self._series_legend = None
-        if not entries:
+        if not entries and not extras:
             return
         legend_kwargs.setdefault("loc", "best")
         lines = [line for _label, line in entries]
-        legend = self.axes.legend(lines, [line.get_label() for line in lines], **legend_kwargs)
-        for (label, line), handle, text in zip(entries, legend.legend_handles, legend.get_texts(), strict=True):
+        legend = self.axes.legend(
+            [*lines, *(handle for handle, _label in extras)],
+            [*(line.get_label() for line in lines), *(label for _handle, label in extras)],
+            **legend_kwargs,
+        )
+        series_count = len(entries)
+        for (label, line), handle, text in zip(
+            entries, legend.legend_handles[:series_count], legend.get_texts()[:series_count], strict=True
+        ):
             handle.set_picker(LEGEND_HANDLE_PICK_RADIUS)
             text.set_picker(True)
             self._series_legend_targets[handle] = label
