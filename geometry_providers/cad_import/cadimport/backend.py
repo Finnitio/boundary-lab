@@ -184,7 +184,7 @@ class CadImportSession:
         )
         geometry = result.geometry
         metadata = dict(
-            generator_version="0.1.0",
+            generator_version="0.2.0",
             units="m",
             step_path=str(path),
             target_size_m=result.target_size_m,
