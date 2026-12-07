@@ -13,7 +13,15 @@ automation on projects with CAD import designs, use `blab project validate` and
 The plugin is enabled once when introduced. Select **CAD Import** as the default
 in **Edit > Generator Plugins...** and add a design.
 
-1. **Open STEP…** and pick the file. Units come from the file. The view draws
+The editor is a stack of framed sections: the **View** on top, then
+**Unmeshable faces** (only when there are any), **Placement**, **Faces** and
+**Mesh sizes**. Click a section's title to fold it to that line and back;
+folded sections stay folded next time, and their height goes to the View.
+The divider below the View can be dragged.
+
+1. **Open STEP…** and pick the file. Units come from the file. **Save STEP…**
+   saves a copy of the design's STEP file as it is on disk (without the
+   placement), for example to get it back out of a project someone shared. The view draws
    the CAD faces smooth-shaded with their outlines (a display preview, not the
    generated mesh). The editor shows the bodies and their faces, the model
    size and the suggested symmetry
@@ -39,20 +47,25 @@ in **Edit > Generator Plugins...** and add a design.
 2. Under **Placement**, rotate by any angle about the Boundary Lab X, Y and Z
    axes (in that order, about the origin), then translate in mm. The view, size,
    suggested symmetry and the detected interfaces follow at once, without
-   reading the file again, as Generate will see them. **Show axes and planes**
-   draws the labelled axes through the origin and the X=0 and Y=0 symmetry
-   planes in green. The Meshes dialog keeps the generated meshes' scale and
+   reading the file again, as Generate will see them. In the View's toolbar,
+   **Axes** draws the labelled axes through the origin and **Symmetry planes**
+   the X=0 and Y=0 symmetry planes in green. The Meshes dialog keeps the generated meshes' scale and
    position locked: place them here.
    The CLI takes `--rotate X,Y,Z` (degrees) and `--translate X,Y,Z` (mm).
-3. Use the tree checkboxes to hide bodies or single faces; **Show all** undoes
-   all hiding, **Clear** also clears the selection.
-4. Click faces in the view (Ctrl/Shift+click adds or removes) or select them
-   in the tree; clicking a body row selects all its faces. The selection is
+3. **Faces** lists the faces twice, in two tabs sharing one selection:
+   **Bodies** (the bodies and their faces) and **Face groups**. A face group
+   can hold faces of several bodies, so the two are not one list. Use the
+   Bodies checkboxes, or **Hide** at the top of the right-click menu, to hide
+   bodies or faces; **Show all** in the View's toolbar shows them again.
+4. Click faces in the view (Ctrl/Shift+click adds or removes; a click on
+   empty space clears the selection) or select them in the Bodies tab;
+   clicking a body row selects all its faces. The selection is
    orange, the face under the mouse pale orange (dark orange when selected).
-   Enter a name and **New group** / **Add to "…"** to make a **face group**
+   In the Face groups tab, enter a name and **New group** / **Add to "…"** to
+   make a **face group**
    (an existing name adds the faces; a face is in one group only). Right-click
    a face for the same actions on the selection; a face outside the selection
-   becomes the selection first. The list shows walls, then the interface
+   becomes the selection first. The Face groups tab lists walls, then the interface
    groups, then the face groups. Faces named
    in the STEP file form groups of their name unless picked into another
    group. Groups store STEP names and fingerprints in CAD axes, so they
@@ -75,8 +88,8 @@ in **Edit > Generator Plugins...** and add a design.
    Curvature refinement (elements per full circle) and growth are set
    below it. **Size overrides** replace the target size as FEM Fine / Medium /
    Coarse, BEM Fine / Medium / Coarse or a custom size in mm: per body or face
-   in the tree's **Mesh size** column (double-click), per face group in the
-   list, or on the selected faces from
+   in the Bodies tab's **Mesh size** column (double-click), per face group in
+   the Face groups tab, or on the selected faces from
    the 3D right-click menu (**Mesh size ▸**). The most specific wins: face,
    face group, the finest of the face's bodies, then the mesh fineness; an
    empty cell's tooltip says where its size comes from. A face override whose

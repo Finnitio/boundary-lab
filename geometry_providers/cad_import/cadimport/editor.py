@@ -1,4 +1,5 @@
-"""3D view with face picking, a body/face visibility tree, face groups, placement and sizing.
+"""3D view with face picking, a body/face visibility tree, face groups, placement and sizing, in framed sections
+that fold away.
 
 The host's Generate meshes.
 """
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -37,6 +38,8 @@ from PySide6.QtWidgets import (
     QStyle,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -45,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from blab.generators.configuration import DEFAULT_SOUND_SPEED_M_PER_S
 from blab.ui.file_dialogs import FileDialogService
+from blab.ui.settings import application_settings
 
 from . import (
     BEM_LEVELS,
@@ -83,6 +87,7 @@ GROUP_COLOURS = (
     "#9c755f", "#edc948", "#ff9da7", "#2f6f4f", "#8c6bb1",
 )  # fmt: skip
 MAX_ROWS = 8  # rows a list or table sized to its rows shows before it scrolls
+COLLAPSED_KEY = "cad_import/collapsed/{}"  # per user, not per project: whether a section is folded
 
 
 class _Relay(QObject):
@@ -123,6 +128,58 @@ class _WarningLabel(QLabel):
         if palette.color(QPalette.ColorRole.WindowText) != red:  # else setting it changes the palette again
             palette.setColor(QPalette.ColorRole.WindowText, red)
             self.setPalette(palette)
+
+
+class _Section(QFrame):
+    """A framed section under a ``title`` line. With a ``key`` the title folds it to that line and back; whether it
+    is folded is remembered per user. Its contents go in ``body``."""
+
+    folded = Signal(bool)  # folded by its title
+
+    def __init__(self, title, key=None):
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.key = key
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 2, 6, 6)
+        layout.setSpacing(2)
+        self.header = QToolButton()
+        self.header.setText(title)
+        self.header.setAutoRaise(True)
+        self.header.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        font = self.header.font()
+        font.setBold(True)
+        self.header.setFont(font)
+        self.header.setAccessibleName(title)
+        layout.addWidget(self.header)
+        self.body = QWidget()
+        layout.addWidget(self.body, 1)
+        self._policy = self.sizePolicy().verticalPolicy()
+        if key is not None:
+            self.header.setToolTip(f"Fold or unfold {title}.")
+            self.header.clicked.connect(lambda: self.set_collapsed(not self.collapsed(), remember=True))
+            self.set_collapsed(application_settings().value(COLLAPSED_KEY.format(key), False, type=bool))
+
+    def collapsed(self):
+        return self.body.isHidden()
+
+    def set_collapsed(self, collapsed, *, remember=False):
+        """Fold the section to its title line (or unfold it); ``remember`` keeps that for the next session."""
+        if self.key is None:
+            return
+        self.body.setHidden(collapsed)
+        self.header.setArrowType(Qt.ArrowType.RightArrow if collapsed else Qt.ArrowType.DownArrow)
+        policy = self.sizePolicy()
+        policy.setVerticalPolicy(QSizePolicy.Policy.Maximum if collapsed else self._policy)
+        self.setSizePolicy(policy)
+        if remember:
+            application_settings().setValue(COLLAPSED_KEY.format(self.key), collapsed)
+            self.folded.emit(collapsed)
+
+    def setSizePolicy(self, *args):
+        super().setSizePolicy(*args)
+        if not self.collapsed():  # the unfolded policy, given back when unfolded
+            self._policy = self.sizePolicy().verticalPolicy()
 
 
 def _capped(hint, rows, row_height):
@@ -208,13 +265,15 @@ class Viewport(QWidget):
         outlines=(),
         hovered=None,
         guides=None,
+        axes=True,
+        planes=True,
         reset_camera=False,
     ):
         """Draw the ``visible`` faces smooth with their outlines, in their ``colours`` (face id -> colour, default
         plain), ``selected`` in orange and ``hovered`` (a face id) pale or, when selected, dark orange. ``context``
         faces are see-through, grey unless selected or hovered, and stay pickable. ``unmeshable`` faces are always
         see-through red. ``outlines`` (sampled edges, m, of selected unmeshable faces) are drawn in orange.
-        ``guides`` (a bounding box, m) draws the axes and symmetry planes around it."""
+        ``guides`` (a bounding box, m) draws the ``axes`` and the symmetry ``planes`` around it."""
         import pyvista as pv
 
         self.plotter.clear()
@@ -271,7 +330,7 @@ class Viewport(QWidget):
                     reset_camera=False,
                 )
             if guides is not None:
-                self._show_guides(guides)
+                self._show_guides(guides, axes=axes, planes=planes)
             if reset_camera:
                 self.plotter.view_xy()  # along -Z: Z towards the viewer, Y up, X to the right
         self.plotter.render()
@@ -282,50 +341,58 @@ class Viewport(QWidget):
         self.plotter.reset_camera(bounds=np.column_stack([points.min(axis=0), points.max(axis=0)]).ravel())
         self.plotter.render()
 
-    def _show_guides(self, bbox_m):
-        """Labelled axes through the origin and the see-through symmetry planes X=0 and Y=0. The planes reach past
-        the model and the origin by a fifth of their span (at least a tenth of the model's size), the axes by at
-        least half their span, so the labels at their tips sit clear of the model."""
-        import pyvista as pv
-
+    def _show_guides(self, bbox_m, *, axes=True, planes=True):
+        """Labelled ``axes`` through the origin and the see-through symmetry ``planes`` X=0 and Y=0. The planes reach
+        past the model and the origin by a fifth of their span (at least a tenth of the model's size), the axes by
+        at least half their span, so the labels at their tips sit clear of the model."""
         low, high = np.minimum(bbox_m[0], 0), np.maximum(bbox_m[1], 0)
         margin = np.maximum(0.2 * (high - low), 0.1 * (float(np.max(np.subtract(bbox_m[1], bbox_m[0]))) or 1.0))
         axis_margin = np.maximum(margin, 0.5 * (high - low))
         for axis, name in enumerate("XYZ"):
             start, tip = np.zeros(3), np.zeros(3)
             start[axis], tip[axis] = low[axis] - axis_margin[axis], high[axis] + axis_margin[axis]
-            self.plotter.add_mesh(
-                pv.Line(start, tip),
-                color=AXIS_COLOURS[axis],
-                line_width=3,
-                name=f"axis {name}",
-                pickable=False,
-                reset_camera=False,
-            )
-            self.plotter.add_point_labels(
-                [tip],
-                [AXIS_LABELS[axis]],
-                text_color=AXIS_COLOURS[axis],
-                shape=None,
-                show_points=False,
-                always_visible=True,
-                name=f"label {name}",
-                reset_camera=False,
-            )
-            if axis == 2:
-                continue  # Z=0 is no symmetry plane
-            i, j = (axis + 1) % 3, (axis + 2) % 3
-            corners = np.zeros((4, 3))
-            corners[:, i] = low[i] - margin[i], high[i] + margin[i], high[i] + margin[i], low[i] - margin[i]
-            corners[:, j] = low[j] - margin[j], low[j] - margin[j], high[j] + margin[j], high[j] + margin[j]
-            self.plotter.add_mesh(
-                pv.PolyData(corners, [4, 0, 1, 2, 3]),
-                color=PLANE_COLOUR,
-                opacity=PLANE_OPACITY,
-                name=f"plane {name}=0",
-                pickable=False,
-                reset_camera=False,
-            )
+            if axes:
+                self._show_axis(axis, name, start, tip)
+            if planes and axis != 2:  # Z=0 is no symmetry plane
+                self._show_plane(axis, name, low, high, margin)
+
+    def _show_axis(self, axis, name, start, tip):
+        import pyvista as pv
+
+        self.plotter.add_mesh(
+            pv.Line(start, tip),
+            color=AXIS_COLOURS[axis],
+            line_width=3,
+            name=f"axis {name}",
+            pickable=False,
+            reset_camera=False,
+        )
+        self.plotter.add_point_labels(
+            [tip],
+            [AXIS_LABELS[axis]],
+            text_color=AXIS_COLOURS[axis],
+            shape=None,
+            show_points=False,
+            always_visible=True,
+            name=f"label {name}",
+            reset_camera=False,
+        )
+
+    def _show_plane(self, axis, name, low, high, margin):
+        import pyvista as pv
+
+        i, j = (axis + 1) % 3, (axis + 2) % 3
+        corners = np.zeros((4, 3))
+        corners[:, i] = low[i] - margin[i], high[i] + margin[i], high[i] + margin[i], low[i] - margin[i]
+        corners[:, j] = low[j] - margin[j], low[j] - margin[j], high[j] + margin[j], high[j] + margin[j]
+        self.plotter.add_mesh(
+            pv.PolyData(corners, [4, 0, 1, 2, 3]),
+            color=PLANE_COLOUR,
+            opacity=PLANE_OPACITY,
+            name=f"plane {name}=0",
+            pickable=False,
+            reset_camera=False,
+        )
 
     def eventFilter(self, watched, event):
         kind = event.type()
@@ -417,27 +484,55 @@ class CadImportEditor:
         self.step_path.editingFinished.connect(lambda: self.set_step_path(self.step_path.text().strip()))
         self.browse_button = QPushButton("Open STEP…")
         self.browse_button.clicked.connect(self._browse)
+        self.save_step_button = QPushButton("Save STEP…")
+        self.save_step_button.clicked.connect(self._save_step_asked)
         row.addWidget(self.step_path, 1)
         row.addWidget(self.browse_button)
+        row.addWidget(self.save_step_button)
         layout.addLayout(row)
         self.info = QLabel("Open a STEP file: solids become air bodies, surface bodies the exterior.")
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
 
-        # The view on top of the splitter; below it what explains and changes what it shows, then the tree.
+        # The View on top of the splitter; below it what explains and changes what it shows, then the faces. A
+        # folded section gives its height to the View.
         splitter = QSplitter(Qt.Orientation.Vertical)
+        self.view_box = _Section("View")
+        view_layout = QVBoxLayout(self.view_box.body)
+        view_layout.setContentsMargins(0, 0, 0, 0)
+        view_tools = QHBoxLayout()
+        self.show_all_button = QPushButton("Show all")
+        self.show_all_button.setToolTip("Show the hidden faces again.")
+        self.show_all_button.clicked.connect(self.show_all)
+        self.axes_check = QCheckBox("Axes")
+        self.axes_check.setToolTip("The Boundary Lab axes X (horizontal), Y (vertical) and Z (on axis).")
+        self.planes_check = QCheckBox("Symmetry planes")
+        self.planes_check.setToolTip("The symmetry planes X=0 and Y=0.")
+        for check in (self.axes_check, self.planes_check):
+            check.setChecked(True)
+            check.toggled.connect(lambda _: self._render())
+        view_tools.addWidget(self.show_all_button)
+        view_tools.addStretch()
+        view_tools.addWidget(self.axes_check)
+        view_tools.addWidget(self.planes_check)
+        view_layout.addLayout(view_tools)
         self.viewport = Viewport(picked=self._viewport_picked, menu=self._show_face_menu, hovered=self._hovered)
-        splitter.addWidget(self.viewport)
+        view_layout.addWidget(self.viewport, 1)
+        splitter.addWidget(self.view_box)
         tree_panel = QWidget()
         tree_layout = QVBoxLayout(tree_panel)
         tree_layout.setContentsMargins(0, 0, 0, 0)
+        # At most as tall as its sections: the splitter gives what folded sections free to the View.
+        tree_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinAndMaxSize)
         self.warnings = _WarningLabel()
         self.warnings.setAccessibleName("Warnings")
         self.warnings.hide()
+        self.warnings.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         tree_layout.addWidget(self.warnings)
-        self.unmeshable_box = QGroupBox("Unmeshable faces")
+        self.unmeshable_box = _Section("Unmeshable faces", "unmeshable")
         self.unmeshable_box.setToolTip("Faces Gmsh cannot mesh: fix them in the CAD tool, then read the file again.")
-        unmeshable_layout = QVBoxLayout(self.unmeshable_box)
+        unmeshable_layout = QVBoxLayout(self.unmeshable_box.body)
+        unmeshable_layout.setContentsMargins(0, 0, 0, 0)
         self.unmeshable_list = _UnmeshableList()
         self.unmeshable_list.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
         # Its rows, up to MAX_ROWS; the tree gets the rest.
@@ -448,12 +543,13 @@ class CadImportEditor:
         unmeshable_layout.addWidget(self.unmeshable_list)
         self.unmeshable_box.hide()
         tree_layout.addWidget(self.unmeshable_box)
-        self.placement_box = QGroupBox("Placement")
+        self.placement_box = _Section("Placement", "placement")
         self.placement_box.setToolTip(
             "Rotate about the Boundary Lab X (horizontal), Y (vertical) and Z (on axis) axes, in that order, "
             "then translate."
         )
-        placement_form = QFormLayout(self.placement_box)
+        placement_form = QFormLayout(self.placement_box.body)
+        placement_form.setContentsMargins(0, 0, 0, 0)
         self.rotation_spins, self.translation_spins = [], []
         for label, key, spins, limit, suffix in (
             ("Rotate", "rotation_deg", self.rotation_spins, 360.0, "°"),
@@ -473,11 +569,18 @@ class CadImportEditor:
                 spins.append(spin)
             placement_form.addRow(label, row)
         tree_layout.addWidget(self.placement_box)
-        self.tree_box = QGroupBox("Bodies and faces")
-        tree_box_layout = QVBoxLayout(self.tree_box)
+        for section in (self.unmeshable_box, self.placement_box):  # as tall as their contents, never taller
+            section.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        # Bodies and face groups both list faces, in tabs sharing one selection: a face group can span bodies.
+        self.faces_box = _Section("Faces", "faces")
+        self.faces_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        faces_layout = QVBoxLayout(self.faces_box.body)
+        faces_layout.setContentsMargins(0, 0, 0, 0)
         self.hint = QLabel()
         self.hint.setWordWrap(True)
-        tree_box_layout.addWidget(self.hint)
+        faces_layout.addWidget(self.hint)
+        self.faces_tabs = QTabWidget()
+        faces_layout.addWidget(self.faces_tabs, 1)
         self.tree = QTreeWidget()
         self.tree.setColumnCount(3)
         self.tree.setHeaderLabels(["Body / face", "Mesh size", "Kind"])
@@ -504,29 +607,20 @@ class CadImportEditor:
         )
         self._size_rows = []  # (Mesh size dropdown, face ids, air-body volumes) of each tree row
         self.tree.itemSelectionChanged.connect(self._selection_changed)
-        tree_box_layout.addWidget(self.tree)
-        buttons = QHBoxLayout()
-        self.show_all_button = QPushButton("Show all")
-        self.show_all_button.clicked.connect(self.show_all)
-        self.clear_button = QPushButton("Clear")
-        self.clear_button.setToolTip("Show everything and clear the selection.")
-        self.clear_button.clicked.connect(self.clear)
-        self.guides_check = QCheckBox("Show axes and planes")
-        self.guides_check.setToolTip("The Boundary Lab axes and the symmetry planes X=0 and Y=0.")
-        self.guides_check.setChecked(True)
-        self.guides_check.toggled.connect(lambda _: self._render())
-        buttons.addWidget(self.show_all_button)
-        buttons.addWidget(self.clear_button)
-        buttons.addStretch()
-        buttons.addWidget(self.guides_check)
-        tree_box_layout.addLayout(buttons)
-        tree_layout.addWidget(self.tree_box)
+        self.faces_tabs.addTab(self.tree, "Bodies")
+        tree_layout.addWidget(self.faces_box)  # no stretch: folded, it caps the panel
         splitter.addWidget(tree_panel)
+        splitter.setStretchFactor(0, 1)
+        self._splitter = splitter
+        self._unfolded_height = None  # of the panel below the View before the first of its sections folded
+        for section in (self.unmeshable_box, self.placement_box, self.faces_box):
+            section.folded.connect(self._fit_splitter)
         layout.addWidget(splitter, 1)
 
-        self.groups_box = QGroupBox("Face groups")
-        self.groups_box.setToolTip("Pick faces in the view or the tree, then name them as a face group.")
+        self.groups_box = QWidget()
+        self.groups_box.setToolTip("Pick faces in the view or the Bodies tab, then name them as a face group.")
         groups_layout = QVBoxLayout(self.groups_box)
+        groups_layout.setContentsMargins(0, 0, 0, 0)
         name_row = QHBoxLayout()
         self.group_name = QLineEdit()
         self.group_name.setPlaceholderText("Face group name")
@@ -554,18 +648,16 @@ class CadImportEditor:
         groups_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.groups_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.groups_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.groups_table.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
-        # Its rows, up to MAX_ROWS.
-        self.groups_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.groups_table.setAccessibleName("Face groups")
         self.groups_table.itemSelectionChanged.connect(self._group_selected)
         self.groups_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.groups_table.customContextMenuRequested.connect(self._group_menu_requested)
         groups_layout.addWidget(self.groups_table)
-        layout.addWidget(self.groups_box)
+        self.faces_tabs.addTab(self.groups_box, "Face groups")
 
-        self.sizing_box = QGroupBox("Mesh sizes")
-        form = QFormLayout(self.sizing_box)
+        self.sizing_box = _Section("Mesh sizes", "mesh_sizes")
+        form = QFormLayout(self.sizing_box.body)
+        form.setContentsMargins(0, 0, 0, 0)
         self._custom_fineness = set()  # source keys whose Custom was chosen: it stays while the number is a level's
         self.spins = {}
         self._fineness_combos = {}  # source key -> (dropdown, its levels)
@@ -594,9 +686,25 @@ class CadImportEditor:
         self._render_timer.setSingleShot(True)
         self._render_timer.timeout.connect(self._render)
         self._selection_changed()
+        self._show_save_step()
         self.host.services.subscribe(self.event)
         self._stamp = None  # (mtime, size) of the STEP file when last read
         QGuiApplication.instance().applicationStateChanged.connect(self._application_state_changed)
+
+    def _fit_splitter(self, folded):
+        """After a section below the View ``folded`` or unfolded: the panel below gets what it can hold, unfolding
+        at least the height it had before folding, the View the rest."""
+        splitter = self._splitter
+        panel = splitter.widget(1)
+        panel.layout().activate()  # its new height limits
+        view, below = splitter.sizes()
+        if folded and self._unfolded_height is None:
+            self._unfolded_height = below
+        wanted = below if folded else max(below, panel.sizeHint().height(), self._unfolded_height or 0)
+        height = min(panel.maximumHeight(), wanted)
+        splitter.setSizes([view + below - height, height])
+        if not any(s.collapsed() for s in (self.unmeshable_box, self.placement_box, self.faces_box)):
+            self._unfolded_height = None
 
     # -- source -------------------------------------------------------------------------------
 
@@ -604,6 +712,7 @@ class CadImportEditor:
         self.source, self.revision = dict(source), revision
         self._resolve()
         self.step_path.setText(str(source.get("step_path", "")))
+        self._show_save_step()
         for key, spin in self.spins.items():
             blocked = spin.blockSignals(True)
             spin.setValue(self._design.number(key))
@@ -688,6 +797,36 @@ class CadImportEditor:
         if path is not None:
             self.set_step_path(str(path))
 
+    def _show_save_step(self):
+        """Save STEP… only with a STEP file to copy, its tooltip saying why not."""
+        path = str(self.source.get("step_path") or "")
+        if not path:
+            tip = "Open a STEP file first."
+        elif not Path(path).is_file():
+            tip = f"STEP file not found: {path}"
+        else:
+            tip = "Save a copy of the STEP file, as it is on disk, without the placement."
+        self.save_step_button.setEnabled(tip.startswith("Save"))
+        self.save_step_button.setToolTip(tip)
+
+    def _save_step_asked(self):
+        source = Path(self.source.get("step_path") or "")
+        target = FileDialogService().save_file(self.widget, "Save STEP file", "STEP files (*.step *.stp)", source.name)
+        if target is not None:
+            self.save_step(target)
+
+    def save_step(self, target):
+        """Copy the design's STEP file byte for byte to ``target``."""
+        source = Path(self.source.get("step_path") or "")
+        try:
+            if Path(target).resolve() != source.resolve():
+                shutil.copyfile(source, target)
+        except OSError as exc:
+            self.status.setText(f"Could not save the STEP file: {exc}")
+        else:
+            self.status.setText(f"Saved a copy of {source.name} to {target}.")
+        self._show_save_step()
+
     # -- preview ------------------------------------------------------------------------------
 
     def _load(self, key):
@@ -759,7 +898,10 @@ class CadImportEditor:
 
     def _application_state_changed(self, state):
         """Back in the application with a changed STEP file: offer to re-mesh, never regenerate unasked."""
-        if state != Qt.ApplicationState.ApplicationActive or self._disposed or self.loading or self._key is None:
+        if state != Qt.ApplicationState.ApplicationActive or self._disposed:
+            return
+        self._show_save_step()  # the file may have gone or come back meanwhile
+        if self.loading or self._key is None:
             return
         path = self._key[0]
         stamp = _file_stamp(path)
@@ -1001,9 +1143,11 @@ class CadImportEditor:
         return self._face_menu(selected if face_id in selected else {face_id}, self._groups.interface_of.get(face_id))
 
     def _face_menu(self, face_ids, interface):
-        """The menu acting on ``face_ids``: moves between groups, leaving out those that would do nothing, or, for
+        """The menu acting on ``face_ids``: Hide first, then moves between groups, leaving out those that would do nothing, or, for
         ``interface``, its renaming; and Mesh size."""
         menu = QMenu(self.widget)
+        menu.addAction("Hide", lambda: self.hide_faces(face_ids))
+        menu.addSeparator()
         if interface is not None:
             menu.addAction("Rename interface…", lambda: self._rename_interface_asked(interface))
         elif movable := face_ids - self._groups.interface_of.keys():  # interface faces stay in their interface
@@ -1100,6 +1244,14 @@ class CadImportEditor:
         self._context.clear()
         self._render()
 
+    def hide_faces(self, face_ids):
+        """Hide ``face_ids`` as unchecking their tree rows does, and take them out of the selection."""
+        for face_id in face_ids:
+            items = self._face_items.get(face_id)
+            if items:
+                items[0].setCheckState(0, Qt.CheckState.Unchecked)  # its other rows and body rows follow
+        self.select_faces(self.selected_faces() - set(face_ids))
+
     def show_unmeshable(self, face_id):
         """Grey the visible faces outside the bodies containing unmeshable ``face_id``, select and mark it, and
         frame it."""
@@ -1113,11 +1265,6 @@ class CadImportEditor:
             self.viewport.frame(preview["edges"][face_id])
         elif (preview["face_ids"] == face_id).any():  # its fill; a face with neither leaves the camera
             self.viewport.frame(preview["points"][preview["triangles"][preview["face_ids"] == face_id]])
-
-    def clear(self):
-        """Show everything, end the grey context and clear the selection."""
-        self.show_all()
-        self.tree.clearSelection()
 
     def _render(self, *, reset_camera=False):
         colours = self.group_colours()
@@ -1133,7 +1280,9 @@ class CadImportEditor:
             unmeshable=unmeshable,
             outlines=[self._preview["edges"][face] for face in outlined if len(self._preview["edges"][face])],
             hovered=self._hover,
-            guides=self.geometry["bbox_m"] if self.geometry is not None and self.guides_check.isChecked() else None,
+            guides=self.geometry["bbox_m"] if self.geometry is not None else None,
+            axes=self.axes_check.isChecked(),
+            planes=self.planes_check.isChecked(),
             reset_camera=reset_camera,
         )
 
