@@ -258,19 +258,47 @@ def test_host_cancel_stops_meshing_without_meshes(cad_editor, main_window, monke
     assert editor.spins["growth_rate"].isEnabled()
 
 
-def test_clear_shows_everything_and_clears_the_selection(cad_editor):
+def test_hide_from_the_face_menu_hides_the_selection_and_show_all_brings_it_back(cad_editor):
     editor, host = cad_editor
     source = host.snapshot().source
-    bodies = body_items(editor)
-    bodies["Port"].setCheckState(0, Qt.CheckState.Unchecked)
-    faces_row(bodies["Chamber"]).child(0).setSelected(True)
-    assert editor.tree.selectedItems()
+    every = {face["id"] for face in editor.geometry["faces"]}
+    first, second = cabinet_faces(editor, lambda f: abs(abs(f["normal"][0]) - 1) < 1e-9)
+    editor.pick_face(first)
+    editor.pick_face(second, add=True)
 
-    editor.clear_button.click()
+    entries = menu_entries(editor.face_menu(second))
+    assert next(iter(entries)) == "Hide"
+    entries["Hide"].trigger()
 
-    assert editor.visible_faces() == {face["id"] for face in editor.geometry["faces"]}
-    assert editor.tree.selectedItems() == []
-    assert host.snapshot().source == source
+    assert editor.visible_faces() == every - {first, second}
+    assert all(face_item(editor, face).checkState(0) == Qt.CheckState.Unchecked for face in (first, second))
+    assert editor.selected_faces() == set()
+    assert host.snapshot().source == source  # a view change only
+
+    editor.show_all_button.click()
+    assert editor.visible_faces() == every
+
+
+def test_hide_on_a_face_outside_the_selection_hides_only_that_face(cad_editor):
+    editor, _ = cad_editor
+    every = {face["id"] for face in editor.geometry["faces"]}
+    first, second = cabinet_faces(editor, lambda f: abs(abs(f["normal"][0]) - 1) < 1e-9)
+    editor.pick_face(first)
+
+    menu_entries(editor.face_menu(second))["Hide"].trigger()
+
+    assert editor.visible_faces() == every - {second}
+    assert editor.selected_faces() == {first}
+
+
+def test_clicking_empty_space_clears_the_selection_without_a_clear_button(cad_editor):
+    editor, _ = cad_editor
+    editor.pick_face(cabinet_faces(editor, lambda f: True)[0])
+    assert not hasattr(editor, "clear_button")
+
+    editor._viewport_picked(None, False)
+
+    assert editor.selected_faces() == set()
 
 
 def test_closed_shell_gets_its_guessed_kind_unasked_and_the_kind_dropdown_changes_it(cad_editor, qapp, tmp_path):
@@ -406,7 +434,7 @@ def guides(editor):
     return {kwargs["name"]: mesh for mesh, kwargs in editor.viewport.plotter.meshes if "name" in kwargs}
 
 
-def test_labelled_axes_and_symmetry_planes_reach_past_the_model_and_one_toggle_hides_them(cad_editor):
+def test_labelled_axes_and_symmetry_planes_reach_past_the_model_and_each_toggle_hides_its_own(cad_editor):
     editor, _ = cad_editor
 
     shown = guides(editor)
@@ -427,9 +455,14 @@ def test_labelled_axes_and_symmetry_planes_reach_past_the_model_and_one_toggle_h
     colours = {name: kw["color"] for name, kw in kwargs.items()}
     assert colours["plane X=0"] == colours["plane Y=0"] != colours["axis Y"]
 
-    editor.guides_check.setChecked(False)
-    assert guides(editor) == {} and face_points(editor) is not None
-    editor.guides_check.setChecked(True)
+    editor.axes_check.setChecked(False)
+    assert set(guides(editor)) == {"plane X=0", "plane Y=0"} and face_points(editor) is not None
+    assert editor.viewport.plotter.labels == []  # the axis labels go with the axes
+    editor.planes_check.setChecked(False)
+    assert guides(editor) == {}
+    editor.axes_check.setChecked(True)
+    assert set(guides(editor)) == {"axis X", "axis Y", "axis Z"}
+    editor.planes_check.setChecked(True)
     assert len(guides(editor)) == 5
 
 
@@ -683,7 +716,7 @@ def test_mesh_size_from_the_face_menu_sets_a_face_override_on_the_selection(cad_
     editor.pick_face(second, add=True)
 
     menu = editor.face_menu(second)
-    assert list(menu_entries(menu)) == ['Move to "Driver"', "New group…", "Mesh size"]  # both in walls
+    assert list(menu_entries(menu)) == ["Hide", 'Move to "Driver"', "New group…", "Mesh size"]  # both in walls
     sizes = menu_entries(menu_entries(menu)["Mesh size"].menu())
     assert list(sizes) == SIZE_ENTRIES
     sizes["FEM Fine"].trigger()
@@ -694,7 +727,7 @@ def test_mesh_size_from_the_face_menu_sets_a_face_override_on_the_selection(cad_
     assert size_combo(editor, face_item(editor, first)).currentText() == "FEM Fine"
 
     interface_entries = menu_entries(editor.face_menu(interface_face))
-    assert list(interface_entries) == ["Rename interface…", "Mesh size"]
+    assert list(interface_entries) == ["Hide", "Rename interface…", "Mesh size"]
     menu_entries(interface_entries["Mesh size"].menu())["FEM Coarse"].trigger()  # the face, outside the selection
     assert len(host.snapshot().source["face_sizes"]) == 3
     menu_entries(menu_entries(editor.face_menu(first))["Mesh size"].menu())["Global (FEM Fine)"].trigger()
@@ -1140,8 +1173,8 @@ def test_placement_change_updates_the_interfaces_and_their_face_groups(cad_edito
 
 
 def menu_entries(menu):
-    """``{text: action}`` of ``menu``."""
-    return {action.text(): action for action in menu.actions()}
+    """``{text: action}`` of ``menu``, without separators."""
+    return {action.text(): action for action in menu.actions() if not action.isSeparator()}
 
 
 def test_right_click_menu_moves_a_face_to_a_group_and_back_to_walls(cad_editor, monkeypatch):
@@ -1149,10 +1182,10 @@ def test_right_click_menu_moves_a_face_to_a_group_and_back_to_walls(cad_editor, 
     first, second = cabinet_faces(editor, lambda f: abs(abs(f["normal"][0]) - 1) < 1e-9)
 
     entries = menu_entries(editor.face_menu(first))
-    assert list(entries) == ['Move to "Driver"', "New group…", "Mesh size"]  # in walls; no interface group
+    assert list(entries) == ["Hide", 'Move to "Driver"', "New group…", "Mesh size"]  # in walls; no interface group
     entries['Move to "Driver"'].trigger()
     assert [(g["name"], len(g["faces"])) for g in host.snapshot().source["face_groups"]] == [("Driver", 1)]
-    assert list(menu_entries(editor.face_menu(first))) == ["New group…", "Move to walls", "Mesh size"]
+    assert list(menu_entries(editor.face_menu(first))) == ["Hide", "New group…", "Move to walls", "Mesh size"]
 
     monkeypatch.setattr(editor, "ask_group_name", lambda: None)  # cancelled
     status = editor.status.text()
@@ -1172,7 +1205,7 @@ def test_right_click_menu_moves_a_face_to_a_group_and_back_to_walls(cad_editor, 
     editor.pick_face(first)
     editor.pick_face(second, add=True)
     entries = menu_entries(editor.face_menu(second))  # one in Driver, one in walls: every move does something
-    assert list(entries) == ['Move to "Driver"', "New group…", "Move to walls", "Mesh size"]
+    assert list(entries) == ["Hide", 'Move to "Driver"', "New group…", "Move to walls", "Mesh size"]
     entries['Move to "Driver"'].trigger()
     assert group_rows(editor) == {"Driver": 3}
 
@@ -1182,7 +1215,7 @@ def test_right_click_outside_the_selection_selects_the_face_names_its_group_and_
 ):
     editor, _ = cad_editor
     interface_face = editor.geometry["interfaces"][0]["face_ids"][0]
-    assert [a.text() for a in editor.face_menu(interface_face).actions()][0] == "Rename interface…"
+    assert list(menu_entries(editor.face_menu(interface_face)))[:2] == ["Hide", "Rename interface…"]
     first, second = cabinet_faces(editor, lambda f: abs(abs(f["normal"][0]) - 1) < 1e-9)
     editor.pick_face(first)
     editor.pick_face(second, add=True)
@@ -1446,23 +1479,32 @@ def in_order(widgets, expected):
     return [w for w in widgets if any(w is e for e in expected)] == expected
 
 
-def test_the_view_comes_first_then_warnings_unmeshable_faces_placement_and_the_tree_below_its_splitter(ball_editor):
+def test_the_view_comes_first_then_warnings_unmeshable_faces_placement_and_the_faces_below_its_splitter(ball_editor):
     editor, _ = ball_editor
-    splitter = editor.viewport.parentWidget()
+    splitter = editor.view_box.parentWidget()
 
-    assert isinstance(splitter, QSplitter) and splitter.widget(0) is editor.viewport
+    assert isinstance(splitter, QSplitter) and splitter.widget(0) is editor.view_box
     assert in_order(
         laid_out(editor.widget),
-        [editor.step_path, editor.info, splitter, editor.groups_box, editor.sizing_box, editor.status],
+        [editor.step_path, editor.browse_button, editor.save_step_button, editor.info, splitter],
+    )
+    assert in_order(laid_out(editor.widget), [splitter, editor.sizing_box, editor.status])
+    assert in_order(
+        laid_out(editor.view_box.body),
+        [editor.show_all_button, editor.axes_check, editor.planes_check, editor.viewport],
     )
     panel = splitter.widget(1)
     assert not isinstance(panel, QScrollArea)  # no outer scroll box: each list scrolls on its own
     assert in_order(
         laid_out(panel),
-        [editor.warnings, editor.unmeshable_box, editor.placement_box, editor.tree_box],
+        [editor.warnings, editor.unmeshable_box, editor.placement_box, editor.faces_box],
     )
-    assert in_order(laid_out(editor.tree_box), [editor.hint, editor.tree, editor.show_all_button])
-    assert editor.fineness in laid_out(editor.sizing_box)
+    assert in_order(laid_out(editor.faces_box.body), [editor.hint, editor.faces_tabs])
+    tabs = editor.faces_tabs
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["Bodies", "Face groups"]
+    assert (tabs.widget(0), tabs.widget(1)) == (editor.tree, editor.groups_box)
+    assert in_order(laid_out(editor.groups_box), [editor.group_name, editor.group_button, editor.groups_table])
+    assert editor.fineness in laid_out(editor.sizing_box.body)
 
 
 def shown(editor, qapp, height=1330):
@@ -1474,15 +1516,48 @@ def shown(editor, qapp, height=1330):
         qapp.processEvents()
 
 
-def test_the_face_groups_table_takes_only_its_rows_and_the_tree_the_spare_height(ball_editor, qapp):
+def test_the_tree_gets_the_faces_section_s_spare_height(ball_editor, qapp):
     editor, _ = ball_editor
-    table, tree = editor.groups_table, editor.tree
+    tree = editor.tree
 
     shown(editor, qapp)
 
-    rows = sum(table.rowHeight(r) for r in range(table.rowCount()))
-    assert rows <= table.viewport().height() <= rows + table.rowHeight(0)  # a scroll area keeps a minimum height
     assert tree.viewport().height() >= 4 * tree.sizeHintForRow(0)
+
+
+def test_folded_sections_give_their_height_to_the_view_and_stay_folded_next_time(ball_editor, qapp):
+    editor, _ = ball_editor
+    shown(editor, qapp, height=1000)
+    view, tree = editor.viewport.height(), editor.tree.viewport().height()
+    sections = (editor.unmeshable_box, editor.placement_box, editor.faces_box, editor.sizing_box)
+
+    for section in sections:
+        section.header.click()
+    shown(editor, qapp, height=1000)
+
+    for section in sections:
+        assert section.collapsed() and section.body.isHidden()
+        assert section.height() <= section.header.height() + 20  # only its title line
+    assert editor.viewport.height() > view + 200
+
+    main_window = editor.widget.window()
+    main_window.add_generator_document()  # a new CAD design, as after restarting, folds them the same
+    other, _ = main_window._provider_editors[main_window.active_generator_document().id]
+    assert all(getattr(other, name).collapsed() for name in ("placement_box", "faces_box", "sizing_box"))
+
+    for section in sections:
+        section.header.click()
+    shown(editor, qapp, height=1000)
+    assert not any(section.collapsed() for section in sections)
+    assert editor.tree.viewport().height() >= tree  # unfolded, the faces get their room back
+
+
+def test_the_view_does_not_fold(ball_editor):
+    editor, _ = ball_editor
+
+    editor.view_box.header.click()
+
+    assert not editor.view_box.collapsed() and editor.viewport.isVisibleTo(editor.widget)
 
 
 def test_every_unmeshable_face_row_shows(ball_editor, qapp):
@@ -1496,24 +1571,33 @@ def test_every_unmeshable_face_row_shows(ball_editor, qapp):
     assert listed.viewport().height() >= listed.count() * listed.sizeHintForRow(0)
 
 
-@pytest.mark.parametrize("long", ["unmeshable", "groups"])
-def test_a_long_unmeshable_list_or_face_groups_table_shows_8_rows_then_scrolls(ball_editor, qapp, long):
+def test_a_long_unmeshable_list_shows_8_rows_then_scrolls(ball_editor, qapp):
     editor, _ = ball_editor
-    listed, table = editor.unmeshable_list, editor.groups_table
-    if long == "unmeshable":
-        for _ in range(19):
-            listed.addItem(listed.item(0).text())
-        view, row = listed, listed.sizeHintForRow(0)
-    else:
-        table.setRowCount(20)
-        view, row = table, table.rowHeight(0)
+    listed = editor.unmeshable_list
+    for _ in range(19):
+        listed.addItem(listed.item(0).text())
+    view, row = listed, listed.sizeHintForRow(0)
 
     shown(editor, qapp)
 
     assert 8 * row <= view.viewport().height() < 9 * row
     assert view.verticalScrollBar().maximum() > 0
-    if long == "unmeshable":  # 8 taller face group rows leave the tree its minimum in this window
-        assert editor.tree.viewport().height() >= 4 * editor.tree.sizeHintForRow(0)
+    assert editor.tree.viewport().height() >= 4 * editor.tree.sizeHintForRow(0)
+
+
+def test_the_face_groups_tab_shares_the_selection_with_the_bodies_tab_and_the_view(cad_editor):
+    editor, _ = cad_editor
+    driver = next(f["id"] for f in editor.geometry["faces"] if f["step_name"] == "Driver")
+    editor.faces_tabs.setCurrentWidget(editor.groups_box)
+
+    editor.groups_table.selectRow(row_of(editor, "Driver"))
+    assert editor.selected_faces() == {driver} and face_item(editor, driver).isSelected()
+
+    side = cabinet_faces(editor, lambda f: abs(abs(f["normal"][0]) - 1) < 1e-9)[0]
+    editor.pick_face(side)
+    editor.group_name.setText("Side")
+    editor.group_button.click()
+    assert group_rows(editor)["Side"] == 1
 
 
 def test_size_columns_fit_their_dropdowns_and_face_group_names_take_the_spare_width(ball_editor, qapp, tmp_path):
@@ -1636,7 +1720,7 @@ def test_showing_a_face_shared_by_an_air_body_and_the_exterior_greys_only_the_ot
     assert editor.selected_faces() == {mouth}
 
 
-def test_showing_another_face_moves_the_grey_and_show_all_and_clear_end_it(ball_editor):
+def test_showing_another_face_moves_the_grey_and_show_all_ends_it(ball_editor):
     editor, _ = ball_editor
     every = {f["id"] for f in editor.geometry["faces"]}
     side = cabinet_faces(editor, lambda f: True)[0]
@@ -1650,11 +1734,6 @@ def test_showing_another_face_moves_the_grey_and_show_all_and_clear_end_it(ball_
     editor.show_all_button.click()
     assert grey_faces(editor) == set() and editor.visible_faces() == every == checked_faces(editor)
     assert editor.selected_faces() == {side}
-
-    editor.show_unmeshable(torus_face(editor))
-    editor.clear_button.click()
-    assert grey_faces(editor) == set() and editor.visible_faces() == every == checked_faces(editor)
-    assert editor.selected_faces() == set()
 
 
 def test_picking_a_grey_face_selects_it_and_keeps_the_grey(ball_editor, qapp):
@@ -1791,11 +1870,11 @@ def test_right_clicking_a_face_faces_or_face_group_row_opens_the_face_menu_on_it
     editor.show_row_menu(body_items(editor)["Chamber"], QPoint())  # a body row has no menu
 
     assert menus == [
-        ['Move to "Driver"', "New group…", "Mesh size"],
-        ['Move to "Driver"', "New group…", "Mesh size"],  # its interface face is skipped, the rest are walls
-        ["New group…", "Move to walls", "Mesh size"],
-        ["Rename interface…", "Mesh size"],
-        ["Mesh size"],
+        ["Hide", 'Move to "Driver"', "New group…", "Mesh size"],
+        ["Hide", 'Move to "Driver"', "New group…", "Mesh size"],  # its interface face is skipped, the rest are walls
+        ["Hide", "New group…", "Move to walls", "Mesh size"],
+        ["Hide", "Rename interface…", "Mesh size"],
+        ["Mesh size"],  # a volume is not drawn: nothing to hide
     ]
 
 
@@ -1835,6 +1914,53 @@ def test_open_step_starts_in_the_folder_last_used(blank_cad_editor, monkeypatch,
     other.browse_button.click()
 
     assert Path(starts[1]) == step.parent
+
+
+def test_save_step_copies_the_step_file_byte_for_byte_without_the_placement(cad_editor, monkeypatch, tmp_path):
+    from blab.ui import file_dialogs
+
+    editor, host = cad_editor
+    editor.rotation_spins[1].setValue(90)  # the copy ignores it
+    source = Path(host.snapshot().source["step_path"])
+    target = tmp_path / "out" / "copy.step"
+    target.parent.mkdir()
+    suggested = []
+
+    def get_save_file_name(parent, title, start, file_filter):
+        suggested.append(Path(start).name)
+        return str(target), file_filter
+
+    monkeypatch.setattr(file_dialogs.QFileDialog, "getSaveFileName", get_save_file_name)
+    assert editor.save_step_button.isEnabled()
+    editor.save_step_button.click()
+
+    assert suggested == [source.name]
+    assert target.read_bytes() == source.read_bytes()
+    assert "copy.step" in editor.status.text()
+
+
+def test_save_step_is_disabled_without_a_step_file_and_says_why(blank_cad_editor, qapp, tmp_path):
+    editor, _ = blank_cad_editor
+    assert not editor.save_step_button.isEnabled()
+    assert "Open a STEP file" in editor.save_step_button.toolTip()
+
+    step = vented_box(tmp_path / "box.step")
+    editor.set_step_path(str(step))
+    wait(qapp, lambda: not editor.loading)
+    assert editor.save_step_button.isEnabled()
+
+    step.unlink()
+    editor._application_state_changed(Qt.ApplicationState.ApplicationActive)
+    assert not editor.save_step_button.isEnabled()
+    assert "not found" in editor.save_step_button.toolTip()
+
+
+def test_a_failed_save_step_says_why(cad_editor, tmp_path):
+    editor, _ = cad_editor
+
+    editor.save_step(tmp_path / "missing folder" / "copy.step")
+
+    assert editor.status.text().startswith("Could not save the STEP file")
 
 
 def save_and_reopen(main_window, qapp, path):
