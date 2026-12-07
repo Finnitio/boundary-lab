@@ -1,6 +1,6 @@
 # CAD Import
 
-A bundled Generator Plugin that turns a STEP file into a conformal FEM/BEM mesh
+A Generator Plugin that turns a STEP file into a conformal FEM/BEM mesh
 assembly. Solids become **air bodies** (bounded regions); surface bodies become
 **exterior surface bodies**, which together form the BEM exterior. Meshing runs
 the same headless pipeline as `python -m cadimport.cli` (with this folder on `PYTHONPATH`, from any working directory), so both produce identical
@@ -8,10 +8,27 @@ meshes for identical inputs. Boundary Lab has no `blab` command for this; for
 automation on projects with CAD import designs, use `blab project validate` and
 `blab project solve`.
 
+## Install
+
+CAD Import is not part of official Boundary Lab; it is a separate download.
+
+1. It needs a Boundary Lab version whose plugin interface gives plugins the
+   project's frequency sweep and sound speed, accepts already-reduced
+   assemblies, and keeps regions with several volume groups in the System
+   dialog. Older versions fail to load the plugin ("Could not load backend").
+2. Unpack the release zip and copy its `cad_import` folder into
+   `<Boundary Lab>/geometry_providers/` (**Edit > Generator Plugins...** →
+   **Open install folder**).
+3. In **Edit > Generator Plugins...** click **Rescan**, enable **CAD Import**
+   and click **OK**.
+4. Add a design from the Generator pane's **+** menu and pick **CAD Import**.
+
+To update, replace the `cad_import` folder and restart Boundary Lab. Your
+designs keep their settings; the STEP file stays where it is.
+
 ## Use
 
-The plugin is enabled once when introduced. Select **CAD Import** as the default
-in **Edit > Generator Plugins...** and add a design.
+Add a CAD Import design (see Install).
 
 The editor is a stack of framed sections: the **View** on top, then
 **Unmeshable faces** (only when there are any), **Placement**, **Faces** and

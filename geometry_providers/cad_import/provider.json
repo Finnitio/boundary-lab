@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "blab.cad_import",
   "name": "CAD Import",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "provider_api": 1,
   "source_schema_version": 2,
   "backend": "cadimport.backend:create_backend",
