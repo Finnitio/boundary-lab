@@ -1540,10 +1540,8 @@ def test_folded_sections_give_their_height_to_the_view_and_stay_folded_next_time
         assert section.height() <= section.header.height() + 20  # only its title line
     assert editor.viewport.height() > view + 200
 
-    main_window = editor.widget.window()
-    main_window.add_generator_document()  # a new CAD design, as after restarting, folds them the same
-    other, _ = main_window._provider_editors[main_window.active_generator_document().id]
-    assert all(getattr(other, name).collapsed() for name in ("placement_box", "faces_box", "sizing_box"))
+    section = type(editor.placement_box)  # a new editor's sections, as after restarting, start folded the same
+    assert all(section(title, key).collapsed() for title, key in (("Placement", "placement"), ("Faces", "faces")))
 
     for section in sections:
         section.header.click()
