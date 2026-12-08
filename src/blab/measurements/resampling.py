@@ -13,6 +13,9 @@ from blab.channel_synthesis import REFERENCE_PRESSURE_PA
 from blab.measurements.files import MeasurementFile, Plane
 from blab.phasor import standard_to_solver_phasor
 
+#: Density of a Measurement's log frequency grid: twice the 1/48-octave resolution 1/24-octave smoothing needs.
+POINTS_PER_OCTAVE = 96
+
 
 class MeasurementSetError(ValueError):
     """The selected files cannot form a Measurement; the message is the reason."""
@@ -50,6 +53,7 @@ class ChannelPlanes:
     horizontal: np.ndarray
     vertical: np.ndarray
     notes: tuple[PlaneNote, ...]
+    bulk_delay_s: float = 0.0
 
     @property
     def substitutions(self) -> tuple[PlaneNote, ...]:
@@ -104,9 +108,30 @@ def resample_channels(files_by_channel: Mapping[str, Sequence[MeasurementFile]])
     for channel in channels:
         if channel.problem is not None:
             raise MeasurementSetError(channel.problem)
-    freq_hz = _frequency_grid(usable)
+    shared = _shared_range(usable)
+    freq_hz = _frequency_grid(channels[0].reference, shared)
     angle_deg = _angle_grid(channels)
-    return MeasurementSet(freq_hz, angle_deg, tuple(channel.resample(freq_hz, angle_deg) for channel in channels))
+    return MeasurementSet(
+        freq_hz,
+        angle_deg,
+        tuple(channel.resample(freq_hz, angle_deg, channel.estimate_bulk_delay_s(shared)) for channel in channels),
+    )
+
+
+@dataclass(frozen=True)
+class _FrequencyRange:
+    """The frequencies every file covers, both ends included; empty when ``low > high``."""
+
+    low: float
+    high: float
+
+    def contains(self, freq_hz: np.ndarray) -> np.ndarray:
+        return (freq_hz >= self.low) & (freq_hz <= self.high)
+
+    @property
+    def upper_half(self) -> _FrequencyRange:
+        """The upper half on a log scale."""
+        return _FrequencyRange(math.sqrt(self.low * self.high), self.high)
 
 
 @dataclass(frozen=True)
@@ -118,12 +143,28 @@ class _MeasuredPlane:
     angles_deg: np.ndarray
     notes: tuple[PlaneNote, ...]
 
-    def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray) -> np.ndarray:
+    def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray, bulk_delay_s: float) -> np.ndarray:
+        """Interpolate dB and the phase residual after ``bulk_delay_s``; the delay is added back analytically."""
         spl_db = np.stack([np.interp(freq_hz, file.freq_hz, file.spl_db) for file in self.files], axis=1)
-        phase_rad = np.stack(
-            [np.interp(freq_hz, file.freq_hz, np.unwrap(np.deg2rad(file.phase_deg))) for file in self.files], axis=1
+        residual_rad = np.stack(
+            [np.interp(freq_hz, file.freq_hz, _residual_phase_rad(file, bulk_delay_s)) for file in self.files], axis=1
         )
+        phase_rad = residual_rad - _delay_phase_rad(freq_hz, bulk_delay_s)[:, np.newaxis]
         return _interpolate_angles(self.angles_deg, spl_db, phase_rad, angle_deg)
+
+
+def _delay_phase_rad(freq_hz: np.ndarray, delay_s: float) -> np.ndarray:
+    """The phase lag of a pure delay, 2π·f·τ."""
+    return 2.0 * math.pi * delay_s * freq_hz
+
+
+def _residual_phase_rad(file: MeasurementFile, bulk_delay_s: float) -> np.ndarray:
+    """The file's phase with ``bulk_delay_s`` removed, unwrapped on its own frequency points."""
+    return np.unwrap(np.deg2rad(file.phase_deg) + _delay_phase_rad(file.freq_hz, bulk_delay_s))
+
+
+_BULK_DELAY_FITS = 8
+_BULK_DELAY_SETTLED_S = 1e-9
 
 
 @dataclass(frozen=True)
@@ -157,11 +198,40 @@ class _Channel:
             notes.append(PlaneNote(NoteKind.SUBSTITUTED, missing, source=source))
         return cls(name, planes, tuple(notes), problem)
 
-    def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray) -> ChannelPlanes:
-        values = {plane: measured.resample(freq_hz, angle_deg) for plane, measured in self.planes.items()}
+    @property
+    def reference(self) -> MeasurementFile:
+        """The 0° file of the horizontal plane if present, else of the vertical plane."""
+        measured = self.planes.get(Plane.HORIZONTAL, self.planes.get(Plane.VERTICAL))
+        return next(file for file in measured.files if file.angle_deg == 0.0)
+
+    def estimate_bulk_delay_s(self, shared: _FrequencyRange) -> float:
+        """Estimate the delay common to every file from the reference file's phase.
+
+        The negative slope of the unwrapped phase against angular frequency, fitted by least squares over the
+        upper half of ``shared`` on a log scale. Where the source is too sparse to unwrap the raw phase, the fit
+        falls short, so it is repeated on the residual phase after the estimate so far until it settles. It only
+        has to be close: it is removed and added back.
+        """
+        file = self.reference
+        upper = shared.upper_half.contains(file.freq_hz)
+        if np.count_nonzero(upper) < 2:
+            upper = shared.contains(file.freq_hz)
+        if np.count_nonzero(upper) < 2:
+            return 0.0
+        omega = 2.0 * math.pi * file.freq_hz[upper]
+        delay_s = 0.0
+        for _ in range(_BULK_DELAY_FITS):
+            slope, _intercept = np.polyfit(omega, _residual_phase_rad(file, delay_s)[upper], 1)
+            delay_s -= float(slope)
+            if abs(slope) < _BULK_DELAY_SETTLED_S:
+                break
+        return delay_s
+
+    def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray, bulk_delay_s: float) -> ChannelPlanes:
+        values = {plane: measured.resample(freq_hz, angle_deg, bulk_delay_s) for plane, measured in self.planes.items()}
         horizontal = values.get(Plane.HORIZONTAL, values.get(Plane.VERTICAL))
         vertical = values.get(Plane.VERTICAL, horizontal)
-        return ChannelPlanes(self.name, horizontal, vertical, self.notes)
+        return ChannelPlanes(self.name, horizontal, vertical, self.notes, bulk_delay_s)
 
 
 def _measured_plane(measured: list[MeasurementFile], plane: Plane) -> _MeasuredPlane:
@@ -177,19 +247,49 @@ def _measured_plane(measured: list[MeasurementFile], plane: Plane) -> _MeasuredP
     return _MeasuredPlane(plane, tuple(file for _, file in pairs), angles, tuple(notes))
 
 
-def _frequency_grid(usable: Mapping[str, tuple[MeasurementFile, ...]]) -> np.ndarray:
-    """Return the first channel's 0° points (horizontal if present) inside the range every file covers."""
-    first = next(iter(usable.values()))
-    zero = sorted(
-        (file for file in first if file.angle_deg == 0.0), key=lambda file: file.plane is not Plane.HORIZONTAL
-    )
+def _shared_range(usable: Mapping[str, tuple[MeasurementFile, ...]]) -> _FrequencyRange:
+    """Return the range every file covers (empty when they share none)."""
     files = [file for files in usable.values() for file in files]
-    low = max(float(file.freq_hz[0]) for file in files)
-    high = min(float(file.freq_hz[-1]) for file in files)
-    grid = zero[0].freq_hz[(zero[0].freq_hz >= low) & (zero[0].freq_hz <= high)]
-    if grid.size == 0:
+    return _FrequencyRange(
+        max(float(file.freq_hz[0]) for file in files), min(float(file.freq_hz[-1]) for file in files)
+    )
+
+
+def _frequency_grid(reference: MeasurementFile, shared: _FrequencyRange) -> np.ndarray:
+    """Return the reference file's points inside ``shared``, thinned to :data:`POINTS_PER_OCTAVE` where denser.
+
+    Never denser than the source: where the reference's spacing is coarser than the log grid, its own points are
+    kept, so a sparse source is never interpolated onto in-between points. Each run of denser spacing is replaced
+    by a log grid between the run's ends; a dense run at either end of ``shared`` reaches that end.
+    """
+    own = reference.freq_hz[shared.contains(reference.freq_hz)].astype(np.float64)
+    if own.size == 0:
         raise MeasurementSetError("The measurement files share no common frequency range.")
-    return grid.astype(np.float64, copy=True)
+    log_step = 2.0 ** (1.0 / POINTS_PER_OCTAVE) - 1.0
+    denser = np.diff(own) < own[:-1] * log_step * (1.0 - 1e-9)
+    pieces: list[np.ndarray] = []
+    start = 0
+    while start < denser.size:
+        stop = start + 1
+        while stop < denser.size and denser[stop] == denser[start]:
+            stop += 1
+        if denser[start]:
+            low = shared.low if start == 0 else own[start]
+            high = shared.high if stop == denser.size else own[stop]
+            run = _log_grid(low, high)
+        else:
+            run = own[start : stop + 1]
+        pieces.append(run[1:] if pieces else run)
+        start = stop
+    return np.concatenate(pieces) if pieces else own
+
+
+def _log_grid(low: float, high: float) -> np.ndarray:
+    """:data:`POINTS_PER_OCTAVE` from ``low`` to ``high``, both included."""
+    count = math.ceil(POINTS_PER_OCTAVE * math.log2(high / low) - 1e-9) + 1
+    grid = np.geomspace(low, high, max(count, 2))
+    grid[0], grid[-1] = low, high
+    return grid
 
 
 _MAX_GRID_STEP_DEG = 10.0

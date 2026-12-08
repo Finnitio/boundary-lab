@@ -34,9 +34,9 @@ ALL_SETTINGS = frozenset(ChannelSetting)
 WHEN = datetime(2026, 11, 25, 9, 15)
 
 
-def _pressure(channel: int, plane: str) -> np.ndarray:
+def _pressure(channel: int, plane: str, freqs=FREQS) -> np.ndarray:
     """A smooth, channel- and plane-specific basis shaped (frequency, angle) in solver phasors."""
-    f = FREQS[:, np.newaxis]
+    f = np.asarray(freqs)[:, np.newaxis]
     theta = np.deg2rad(ANGLES)[np.newaxis, :]
     width = (1.0 + channel) * (1.4 if plane == "vertical" else 1.0)
     level = (0.5 if channel == 0 else 0.3) * (1.0 + 0.2 * np.sin(np.log(f)))
@@ -48,14 +48,18 @@ def _pressure(channel: int, plane: str) -> np.ndarray:
 BASIS = {plane: np.stack([_pressure(i, plane) for i in range(2)], axis=1) for plane in ("horizontal", "vertical")}
 
 
-def _solve(*, flat_target: bool) -> LiveSolveDataset:
+def _solve(*, flat_target: bool, freqs=None, channels=CHANNELS) -> LiveSolveDataset:
+    """The known solve, on ``FREQS`` or on other frequency points (the analytic basis evaluated there)."""
+    basis = BASIS
+    if freqs is not None:
+        basis = {plane: np.stack([_pressure(i, plane, freqs) for i in range(2)], axis=1) for plane in BASIS}
     dataset = LiveSolveDataset(
         ANGLES.copy(),
-        channel_configs=CHANNELS,
+        channel_configs=channels,
         flat_target_normalization_enabled=flat_target,
         polar_observation_distance_m=0.0,
     )
-    for index, freq in enumerate(FREQS):
+    for index, freq in enumerate(FREQS if freqs is None else freqs):
         dataset.add(
             FrequencyResult(
                 float(freq),
@@ -63,8 +67,8 @@ def _solve(*, flat_target: bool) -> LiveSolveDataset:
                 np.zeros(ANGLES.size),
                 np.zeros((1, 2)),
                 channel_names=np.asarray(NAMES),
-                horizontal_pressure=BASIS["horizontal"][index],
-                vertical_pressure=BASIS["vertical"][index],
+                horizontal_pressure=basis["horizontal"][index],
+                vertical_pressure=basis["vertical"][index],
             )
         )
     return dataset
@@ -75,21 +79,27 @@ def _source(channels=CHANNELS) -> SnapshotEntry:
     return SnapshotEntry("Crossover B", EntryKind.SNAPSHOT, WHEN, content)
 
 
-def _frd_files(tmp_path, names=NAMES):
-    """Write each channel's basis as one FRD file per plane and angle (standard audio phase)."""
+def _frd_files(tmp_path, names=NAMES, *, freqs=None, delay_s=None):
+    """Write each channel's basis as one FRD file per plane and angle (standard audio phase).
+
+    ``freqs`` and ``delay_s`` map a channel name to its own frequency points and an extra pure delay.
+    """
     tmp_path.mkdir(parents=True, exist_ok=True)
     files = {}
     for channel, name in enumerate(NAMES):
         if name not in names:
             continue
+        points = (freqs or {}).get(name, FREQS)
+        delay = np.exp(-2j * np.pi * points * (delay_s or {}).get(name, 0.0))
         paths = []
         for plane, token in (("horizontal", "hor"), ("vertical", "ver")):
+            basis = _pressure(channel, plane, points)
             for column, angle in enumerate(ANGLES):
-                pressure = BASIS[plane][:, channel, column]
+                pressure = basis[:, column] * delay
                 phase = np.degrees(np.angle(solver_to_standard_phasor(pressure)))
                 rows = [
                     f"{f:.6f} {spl:.6f} {p:.6f}"
-                    for f, spl, p in zip(FREQS, pressure_to_spl(pressure), phase, strict=True)
+                    for f, spl, p in zip(points, pressure_to_spl(pressure), phase, strict=True)
                 ]
                 path = tmp_path / f"{name} {token} {angle:g}.frd"
                 path.write_text("* measured\n" + "\n".join(rows) + "\n")
@@ -344,3 +354,81 @@ def test_a_measurement_feeds_the_directivity_plots_and_names_what_it_lacks_elsew
         assert feeds_plot(plot_id) and missing_data_message("Garage", plot_id) is None
     assert not feeds_plot("acoustic_impedance")
     assert missing_data_message("Garage", "max_spl") == "Measurement 'Garage' has no maximum SPL data"
+
+
+def test_a_measurement_carries_each_channels_bulk_delay_and_a_solve_none(tmp_path):
+    measured = _measure(tmp_path).results["live_dataset"]
+    solve = _solve(flat_target=False)
+
+    np.testing.assert_allclose([measured.bulk_delay_s(name) for name in NAMES], [0.0, 0.0002], atol=2e-5)
+    assert [solve.bulk_delay_s(name) for name in NAMES] == [0.0, 0.0]
+
+
+def test_group_delay_of_a_measurement_with_several_milliseconds_of_delay_includes_it_without_phase_jumps(tmp_path):
+    # The tweeter's dense files hold 3 ms more delay, resampled onto the woofer's coarser points.
+    files = _frd_files(
+        tmp_path / "files",
+        freqs={"tweeter": np.linspace(FREQS[0], FREQS[-1], 4000)},
+        delay_s={"tweeter": 0.003},
+    )
+    delayed = _project(_measure(tmp_path, files=files))
+    later_tweeter = (CHANNELS[0], replace(CHANNELS[1], delay_ms=CHANNELS[1].delay_ms + 3.0))
+    solve = ResultProjectionService().prepare(_solve(flat_target=False), later_tweeter, _options())
+
+    np.testing.assert_allclose(
+        delayed.group_delay.group_delay_ms, solve.group_delay.group_delay_ms, atol=1e-2, equal_nan=True
+    )
+
+
+def test_a_measurement_from_dense_delayed_files_matches_the_known_solve_on_its_log_grid(tmp_path):
+    # Dense linear exports, denser than the log grid everywhere, holding several milliseconds of time of flight,
+    # different per channel.
+    dense = np.linspace(FREQS[0], FREQS[-1], 6000)
+    delay_s = {"woofer": 0.0025, "tweeter": 0.0032}
+    files = _frd_files(tmp_path / "files", freqs=dict.fromkeys(NAMES, dense), delay_s=delay_s)
+    measurement = _measure(tmp_path, files=files)
+    grid = measurement.results["live_dataset"].solved_frequencies.astype(np.float64)
+    later = tuple(replace(channel, delay_ms=channel.delay_ms + 1e3 * delay_s[channel.name]) for channel in CHANNELS)
+    options = replace(_options(), octave_smoothing=24)
+
+    measured = _project(measurement, options)
+    corrected = ResultProjectionService().prepare(_solve(flat_target=True, freqs=grid, channels=later), later, options)
+    uncorrected = ResultProjectionService().prepare(
+        _solve(flat_target=False, freqs=grid, channels=later), later, options
+    )
+
+    assert 500 <= grid.size <= 520
+    np.testing.assert_allclose(np.diff(np.log2(grid)), 1.0 / 96.0, rtol=1e-3)
+    np.testing.assert_allclose(measured.isobar.horizontal_db, corrected.isobar.horizontal_db, atol=0.02)
+    np.testing.assert_allclose(measured.isobar.vertical_db, corrected.isobar.vertical_db, atol=0.02)
+    for field in ("on_axis_db", "listening_window_db", "early_reflections_db", "sound_power_db"):
+        np.testing.assert_allclose(
+            getattr(measured.spinorama_planes, field), getattr(corrected.spinorama_planes, field), atol=0.02
+        )
+    # The channel Sum through the crossover, and each channel.
+    np.testing.assert_allclose(measured.response.horizontal_spl_db, uncorrected.response.horizontal_spl_db, atol=0.02)
+    np.testing.assert_allclose(
+        measured.response.channel_on_axis_spl_db, uncorrected.response.channel_on_axis_spl_db, atol=0.02
+    )
+    np.testing.assert_allclose(measured.response.on_axis_phase_deg, uncorrected.response.on_axis_phase_deg, atol=0.5)
+    np.testing.assert_allclose(
+        measured.group_delay.group_delay_ms, uncorrected.group_delay.group_delay_ms, atol=1e-2, equal_nan=True
+    )
+
+
+def test_a_measurement_from_a_60000_point_source_holds_at_most_about_1000_frequencies(tmp_path):
+    # A REW export's linear points: counted, not timed. 20 Hz to 20 kHz on the log grid is 958 points.
+    freqs = np.linspace(20.0, 20000.0, 60000)
+    path = tmp_path / "woofer hor 0.txt"
+    path.write_text("\n".join(f"{f:.4f} {85.0 + np.sin(f / 500.0):.4f} {-0.36 * f % 360.0 - 180.0:.4f}" for f in freqs))
+
+    content = create_measurement(
+        _source(),
+        ["woofer"],
+        {"woofer": [path]},
+        SnapshotStore(tmp_path / "store"),
+        applied={"woofer": ALL_SETTINGS},
+        flat_target=FlatTarget(False, 0.0),
+    )
+
+    assert content.results["live_dataset"].solved_count <= 1000
