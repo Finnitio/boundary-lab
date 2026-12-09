@@ -32,9 +32,15 @@ echo.
 
 for %%I in ("%~2") do set "BASE_DIR=%%~fI"
 set "PROJECT_DIR="
-set "REPO_URL=https://github.com/JWSound/boundary-lab.git"
-set "TARGET_BRANCH=main"
-set "LATEST_RELEASE="
+rem Fork-local: this script installs and updates the all-features development
+rem build of Finnitio/boundary-lab, not JWSound's published releases.
+set "REPO_URL=https://github.com/Finnitio/boundary-lab.git"
+set "TARGET_BRANCH=integration/all-features"
+rem all-features needs BEAT Engine's unreleased porous support. This commit on
+rem Finnitio/BEAT_Engine feat/porous-jca reports 0.10.0, the version Boundary Lab
+rem checks for. Later commits on that branch report 0.12.0 and no longer fit.
+rem Remove this override once Boundary Lab pins a BEAT release with porous support.
+set "BEAT_ENGINE_REQUIREMENT=beat-engine @ git+https://github.com/Finnitio/BEAT_Engine.git@1259ae7afc2a9b1842a7003bea8748e801791089"
 set "HAS_WINGET=0"
 set "OPTIONAL_SOLVER_WARNING=0"
 
@@ -59,15 +65,13 @@ if exist "%PROJECT_DIR%\.git" goto EXISTING_GIT_CHECKOUT
 if exist "%PROJECT_DIR%\pyproject.toml" if exist "%PROJECT_DIR%\src\blab" goto SOURCE_ARCHIVE
 if exist "%PROJECT_DIR%" goto PROJECT_COLLISION
 
-echo No checkout was found. Boundary Lab will install the latest stable release.
+echo No checkout was found. Boundary Lab will install the all-features development build.
 echo.
 call :ENSURE_GIT
 if errorlevel 2 goto RERUN_REQUIRED
 if errorlevel 1 goto FAILED
 
-call :RESOLVE_STABLE_TAG
-if errorlevel 1 goto FAILED
-git clone --branch "%LATEST_RELEASE%" --single-branch "%REPO_URL%" "%PROJECT_DIR%"
+git clone --branch "%TARGET_BRANCH%" --single-branch "%REPO_URL%" "%PROJECT_DIR%"
 if errorlevel 1 (
     echo.
     echo ERROR: Boundary Lab could not be cloned.
@@ -77,9 +81,9 @@ goto PROJECT_READY
 
 :EXISTING_GIT_CHECKOUT
 echo Existing Git checkout detected.
-call :ASK_YN "Update to the latest published stable release"
+call :ASK_YN "Update to the latest all-features development build"
 if /i not "%ANSWER%"=="Y" goto PROJECT_READY
-call :UPDATE_STABLE
+call :UPDATE_BRANCH
 if errorlevel 2 goto RERUN_REQUIRED
 if errorlevel 1 goto FAILED
 goto PROJECT_READY
@@ -151,6 +155,25 @@ if errorlevel 1 (
 "%VENV_PY%" -m pip install -e ".[gui]"
 if errorlevel 1 (
     echo ERROR: Boundary Lab's Python packages could not be installed.
+    goto FAILED
+)
+
+rem The editable install restores the pinned release engine, which lacks porous
+rem support, so the porous build is reinstalled on every run.
+call :ENSURE_GIT
+if errorlevel 2 goto RERUN_REQUIRED
+if errorlevel 1 goto FAILED
+echo.
+echo Installing the BEAT Engine build with porous support...
+"%VENV_PY%" -m pip install --no-deps --force-reinstall "%BEAT_ENGINE_REQUIREMENT%"
+if errorlevel 1 (
+    echo ERROR: The BEAT Engine build with porous support could not be installed.
+    goto FAILED
+)
+
+"%VENV_PY%" -c "import json, importlib.metadata as m, beat_engine; from beat_engine.beat_contract import porous_mesh_edge_length_m; u = json.loads(m.distribution('beat-engine').read_text('direct_url.json') or '{}'); print('BEAT Engine', beat_engine.__version__, 'with porous support, commit', u.get('vcs_info', {}).get('commit_id', 'unknown'))"
+if errorlevel 1 (
+    echo ERROR: The installed BEAT Engine has no porous support.
     goto FAILED
 )
 
@@ -457,65 +480,48 @@ if errorlevel 1 (
 )
 exit /b 2
 
-rem Only published stable releases are install targets. Never fall back to main.
-:RESOLVE_STABLE_TAG
-set "LATEST_RELEASE="
-for /f "delims=" %%T in ('powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $r=Invoke-RestMethod -Uri 'https://api.github.com/repos/JWSound/boundary-lab/releases/latest' -Headers @{'User-Agent'='Boundary-Lab-Updater'}; if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^v?[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid stable release' }; $r.tag_name"') do set "LATEST_RELEASE=%%T"
-if not defined LATEST_RELEASE (
-    echo ERROR: Could not resolve a published stable release. No update was attempted.
-    exit /b 1
-)
-echo Stable release: %LATEST_RELEASE%
-exit /b 0
-
-:UPDATE_STABLE
+rem Updates follow the fork's all-features branch by fast-forward only.
+:UPDATE_BRANCH
 call :ENSURE_GIT
 if errorlevel 2 exit /b 2
-if errorlevel 1 exit /b 1
-call :RESOLVE_STABLE_TAG
 if errorlevel 1 exit /b 1
 
 pushd "%PROJECT_DIR%"
 if errorlevel 1 exit /b 1
 set "CURRENT_BRANCH="
 for /f "delims=" %%B in ('git branch --show-current 2^>nul') do set "CURRENT_BRANCH=%%B"
-if defined CURRENT_BRANCH if /i not "%CURRENT_BRANCH%"=="main" goto UPDATE_WRONG_BRANCH
+if not defined CURRENT_BRANCH goto UPDATE_WRONG_BRANCH
+if not "%CURRENT_BRANCH%"=="%TARGET_BRANCH%" goto UPDATE_WRONG_BRANCH
 
 git diff --quiet
 if errorlevel 1 goto UPDATE_DIRTY
 git diff --cached --quiet
 if errorlevel 1 goto UPDATE_DIRTY
 
-rem Fetch explicitly from the official repository, without changing origin.
-git fetch "%REPO_URL%" "refs/heads/main:refs/remotes/blab-release/main" "refs/tags/%LATEST_RELEASE%:refs/tags/%LATEST_RELEASE%"
+rem Fetch explicitly from the fork, without changing origin.
+git fetch "%REPO_URL%" "+refs/heads/%TARGET_BRANCH%:refs/remotes/blab-update/all-features"
 if errorlevel 1 goto UPDATE_FAILED
-rem Refuse to strand unpublished commits, including detached development commits.
-git merge-base --is-ancestor HEAD refs/remotes/blab-release/main
+rem Refuse to strand commits that are not on the published branch.
+git merge-base --is-ancestor HEAD refs/remotes/blab-update/all-features
 if errorlevel 1 goto UPDATE_LOCAL_COMMITS
-git merge-base --is-ancestor "refs/tags/%LATEST_RELEASE%" refs/remotes/blab-release/main
-if errorlevel 1 goto UPDATE_FAILED
-if not defined CURRENT_BRANCH (
-    set "CURRENT_TAG="
-    for /f "delims=" %%T in ('git describe --tags --exact-match HEAD 2^>nul') do set "CURRENT_TAG=%%T"
-    if not defined CURRENT_TAG goto UPDATE_WRONG_BRANCH
-)
 
-echo Installing stable release %LATEST_RELEASE%...
-git checkout --detach "refs/tags/%LATEST_RELEASE%"
+echo Updating to the latest all-features development build...
+git merge --ff-only refs/remotes/blab-update/all-features
 if errorlevel 1 goto UPDATE_FAILED
 popd
 echo.
 exit /b 0
 
 :UPDATE_WRONG_BRANCH
-echo ERROR: Automatic updates require main or a detached release tag.
-echo Development branches must be managed manually. Decline the update to repair in place.
+echo ERROR: Automatic updates require a checkout on %TARGET_BRANCH%.
+echo Other branches must be managed manually. Decline the update to repair in place.
 popd
 exit /b 1
 
 :UPDATE_LOCAL_COMMITS
-echo ERROR: This checkout contains unpublished commits. No checkout was attempted.
-echo Preserve your work on a development branch and manage it manually.
+echo ERROR: This checkout contains commits that are not on the published
+echo %TARGET_BRANCH% branch. No update was attempted.
+echo Push or move that work, or decline the update to repair in place.
 popd
 exit /b 1
 
@@ -526,6 +532,6 @@ popd
 exit /b 1
 
 :UPDATE_FAILED
-echo ERROR: Git could not select the published stable release. No reset was attempted.
+echo ERROR: Git could not update to the all-features development build. No reset was attempted.
 popd
 exit /b 1
