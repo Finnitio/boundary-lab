@@ -39,8 +39,9 @@ set "TARGET_BRANCH=integration/all-features"
 rem all-features needs BEAT Engine's unreleased porous support. This commit on
 rem Finnitio/BEAT_Engine feat/porous-jca reports 0.10.0, the version Boundary Lab
 rem checks for. Later commits on that branch report 0.12.0 and no longer fit.
-rem Remove this override once Boundary Lab pins a BEAT release with porous support.
-set "BEAT_ENGINE_REQUIREMENT=beat-engine @ git+https://github.com/Finnitio/BEAT_Engine.git@1259ae7afc2a9b1842a7003bea8748e801791089"
+rem The source archive needs no Git. Remove this override once Boundary Lab pins
+rem a BEAT release with porous support.
+set "BEAT_ENGINE_REQUIREMENT=beat-engine @ https://github.com/Finnitio/BEAT_Engine/archive/1259ae7afc2a9b1842a7003bea8748e801791089.zip"
 set "HAS_WINGET=0"
 set "OPTIONAL_SOLVER_WARNING=0"
 
@@ -160,9 +161,6 @@ if errorlevel 1 (
 
 rem The editable install restores the pinned release engine, which lacks porous
 rem support, so the porous build is reinstalled on every run.
-call :ENSURE_GIT
-if errorlevel 2 goto RERUN_REQUIRED
-if errorlevel 1 goto FAILED
 echo.
 echo Installing the BEAT Engine build with porous support...
 "%VENV_PY%" -m pip install --no-deps --force-reinstall "%BEAT_ENGINE_REQUIREMENT%"
@@ -171,7 +169,7 @@ if errorlevel 1 (
     goto FAILED
 )
 
-"%VENV_PY%" -c "import json, importlib.metadata as m, beat_engine; from beat_engine.beat_contract import porous_mesh_edge_length_m; u = json.loads(m.distribution('beat-engine').read_text('direct_url.json') or '{}'); print('BEAT Engine', beat_engine.__version__, 'with porous support, commit', u.get('vcs_info', {}).get('commit_id', 'unknown'))"
+"%VENV_PY%" -c "import json, importlib.metadata as m, beat_engine; from beat_engine.beat_contract import porous_mesh_edge_length_m; u = json.loads(m.distribution('beat-engine').read_text('direct_url.json') or '{}'); print('BEAT Engine', beat_engine.__version__, 'with porous support from', u.get('url', 'unknown'))"
 if errorlevel 1 (
     echo ERROR: The installed BEAT Engine has no porous support.
     goto FAILED
@@ -515,6 +513,9 @@ exit /b 0
 :UPDATE_WRONG_BRANCH
 echo ERROR: Automatic updates require a checkout on %TARGET_BRANCH%.
 echo Other branches must be managed manually. Decline the update to repair in place.
+echo To move a clean checkout, such as main or a release tag, onto this build:
+echo   git fetch %REPO_URL% %TARGET_BRANCH%
+echo   git switch -c %TARGET_BRANCH% FETCH_HEAD
 popd
 exit /b 1
 
